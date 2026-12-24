@@ -465,15 +465,20 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
   const parts = course.parts || [];
   const logs = course.logs || [];
   const planDays = course.plan_days || {};
-  const partGroups: { key: string; idx: number; title: string; items: Lesson[] }[] = [];
+  const partGroups: { key: string; idx: number; title: string; status: string; error: string | null; items: Lesson[] }[] = [];
   const groupByKey = new Map<string, (typeof partGroups)[number]>();
+  for (const part of parts) {
+    const g = { key: part.id, idx: part.idx, title: part.title, status: part.status, error: part.error ?? null, items: [] as Lesson[] };
+    groupByKey.set(g.key, g);
+    partGroups.push(g);
+  }
   for (const lesson of lessons) {
     const key = lesson.part_id || `idx-${lesson.part_idx ?? 0}`;
-    let g = groupByKey.get(key);
+    let g = groupByKey.get(key) || partGroups.find((x) => x.idx === lesson.part_idx);
     if (!g) {
       const part = parts.find((p) => p.id === lesson.part_id) || parts.find((p) => p.idx === lesson.part_idx);
       const idx = lesson.part_idx ?? (part ? part.idx : partGroups.length + 1);
-      g = { key, idx, title: part ? part.title : `Partie ${idx}`, items: [] };
+      g = { key, idx, title: part ? part.title : `Partie ${idx}`, status: part?.status ?? "ready", error: part?.error ?? null, items: [] };
       groupByKey.set(key, g);
       partGroups.push(g);
     }
@@ -481,7 +486,7 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
   }
   const nextLesson = lessons.find((l) => !l.completed_at);
   const nextGroupKey = nextLesson ? nextLesson.part_id || `idx-${nextLesson.part_idx ?? 0}` : null;
-  const defaultOpenKey = nextGroupKey ?? partGroups[0]?.key ?? null;
+  const defaultOpenKey = nextGroupKey ?? partGroups[partGroups.length - 1]?.key ?? null;
   const isGroupOpen = (key: string) => (openParts ? openParts.has(key) : key === defaultOpenKey);
   const toggleGroup = (key: string) => {
     setOpenParts((prev) => {
@@ -532,7 +537,7 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
   const showLogs = logs.length > 0 && (course.status === "processing" || course.status === "partial" || course.status === "failed");
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-4xl px-4 py-6 sm:px-6">
       <button className="btn-ghost -ml-4" onClick={onBack}><Icon name="back" /> Cours</button>
       <ErrorBanner message={error} />
 
@@ -637,44 +642,19 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
         </section>
       )}
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-[300px_1fr]">
-        <div className="space-y-6">
-          <section className="card p-5" aria-label="Objectif et planning">
-            <h2 className="flex items-center gap-2 font-display text-xl font-extrabold"><Icon name="target" size={20} /> Objectif</h2>
-            <label className="mt-4 block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="plan-days">En jours</label>
-            <input id="plan-days" className="field mt-1.5" type="number" min={1} max={365} value={targetDays} onChange={(e) => setTargetDays(e.target.value)} placeholder="30" />
-            <label className="mt-4 block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="plan-min">Min / jour</label>
-            <input id="plan-min" className="field mt-1.5" type="number" min={10} max={480} value={dailyMinutes} onChange={(e) => setDailyMinutes(e.target.value)} placeholder="Auto" />
-            <button className="btn-green mt-4 w-full" disabled={saving} onClick={savePlan}>{saving ? <Spinner size={18} /> : null} Recalculer</button>
-            {saved && <p className="pop-in mt-2 font-display font-bold text-lock-deep">Enregistré.</p>}
-          </section>
-
-          <section className="card p-5" aria-label="Parties du cours">
-            <h2 className="font-display text-xl font-extrabold">Parties</h2>
-            <ol className="mt-3 space-y-2">
-              {parts.map((part) => (
-                <li key={part.id} className="rounded-2xl bg-cream p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-display font-extrabold leading-snug">{part.idx}. {part.title}</span>
-                    <StatusChip status={part.status} />
-                  </div>
-                  {part.error && part.status !== "ready" && (
-                    <div className="mt-1.5">
-                      <p className="text-sm font-semibold text-ink/75">{friendlyMessage(part.error)}</p>
-                      {course.status !== "processing" && (
-                        <button className="btn-white mt-1.5 !min-h-[44px] !py-1.5 text-sm" disabled={launching} onClick={launch}>
-                          {launching ? <Spinner size={16} /> : <Icon name="play" size={16} />} Réessayer
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ol>
-          </section>
+      <details className="card mt-6 p-5">
+        <summary className="cursor-pointer font-display text-xl font-extrabold">Objectif et planning</summary>
+        <div className="mt-4 max-w-md">
+          <label className="block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="plan-days">En jours</label>
+          <input id="plan-days" className="field mt-1.5" type="number" min={1} max={365} value={targetDays} onChange={(e) => setTargetDays(e.target.value)} placeholder="30" />
+          <label className="mt-4 block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="plan-min">Min / jour</label>
+          <input id="plan-min" className="field mt-1.5" type="number" min={10} max={480} value={dailyMinutes} onChange={(e) => setDailyMinutes(e.target.value)} placeholder="Auto" />
+          <button className="btn-green mt-4 w-full" disabled={saving} onClick={savePlan}>{saving ? <Spinner size={18} /> : null} Recalculer</button>
+          {saved && <p className="pop-in mt-2 font-display font-bold text-lock-deep">Enregistré.</p>}
         </div>
+      </details>
 
-        <section aria-label="Leçons du cours">
+      <section className="mt-8" aria-label="Leçons du cours">
           <h2 className="font-display text-2xl font-extrabold">Parcours</h2>
           {lessons.length === 0 ? (
             <div className="card mt-4 p-8 text-center">
@@ -689,27 +669,57 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
                   <Icon name="play" size={18} /> Aller à ma leçon en cours
                 </button>
               )}
-              <div className="space-y-3">
+              <div className="relative space-y-3">
+                <span aria-hidden="true" className="absolute bottom-5 left-[37px] top-5 w-[3px] rounded-full bg-ink/15" />
                 {partGroups.map((group) => {
                   const open = isGroupOpen(group.key);
                   const totalMin = group.items.reduce((s, l) => s + (l.minutes || 0), 0);
                   const doneInGroup = group.items.filter((l) => l.completed_at).length;
-                  const groupDone = doneInGroup === group.items.length;
-                  const groupState = groupDone ? "Terminé" : doneInGroup > 0 || group.key === defaultOpenKey ? "En cours" : "À venir";
+                  const groupDone = group.items.length > 0 ? doneInGroup === group.items.length : group.status === "ready";
+                  const groupState =
+                    group.items.length === 0
+                      ? group.status === "failed"
+                        ? "À réessayer"
+                        : group.status === "processing"
+                          ? "En cours"
+                          : "En attente"
+                      : groupDone
+                        ? "Terminé"
+                        : doneInGroup > 0 || group.key === defaultOpenKey
+                          ? "En cours"
+                          : group.status === "ready"
+                            ? "Prête"
+                            : "À venir";
                   return (
-                    <div key={group.key} className="card pop-in p-4">
+                    <div key={group.key} className="card pop-in relative z-10 p-4">
                       <button type="button" className="flex min-h-[44px] w-full items-center gap-3 text-left" aria-expanded={open} aria-controls={`part-lessons-${group.key}`} onClick={() => toggleGroup(group.key)}>
-                        <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-[3px] border-ink font-display text-lg font-black shadow-chunky ${groupDone ? "bg-lock-deep text-white" : "bg-sun"}`}>
+                        <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-[3px] border-ink font-display text-lg font-black shadow-chunky ${groupDone ? "bg-lock-deep text-white" : "bg-sun"} ${group.key === nextGroupKey ? "ring-4 ring-lock/40" : ""}`}>
                           {groupDone ? <Icon name="check" size={20} /> : group.idx}
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block font-display text-lg font-extrabold leading-snug">Partie {group.idx} — {group.title}</span>
-                          <span className="block text-sm font-semibold text-ink/70">{group.items.length} leçon{group.items.length > 1 ? "s" : ""} · ~{totalMin} min · {groupState}</span>
+                          <span className="block text-sm font-semibold text-ink/70">{group.items.length > 0 ? <>{group.items.length} leçon{group.items.length > 1 ? "s" : ""} · ~{totalMin} min · {groupState}</> : groupState}</span>
                         </span>
                         <span aria-hidden="true" className={`shrink-0 font-display text-xl font-black leading-none transition-transform ${open ? "rotate-180" : ""}`}>⌄</span>
                       </button>
                       {open && (
                         <div id={`part-lessons-${group.key}`} className="mt-3 space-y-2.5">
+                          {group.items.length === 0 && (
+                            <div className="rounded-2xl bg-cream p-4">
+                              {group.status === "failed" ? (
+                                <>
+                                  <p className="font-semibold text-ink/80">{friendlyMessage(group.error || "") || "Cette partie n’a pas pu être traitée."}</p>
+                                  {course.status !== "processing" && (
+                                    <button className="btn-white mt-2 !min-h-[44px] !py-1.5 text-sm" disabled={launching} onClick={launch}>
+                                      {launching ? <Spinner size={16} /> : <Icon name="play" size={16} />} Réessayer
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <p className="font-semibold text-ink/70">{group.status === "processing" ? "Traitement de cette partie en cours…" : "Cette partie n’a pas encore été traitée."}</p>
+                              )}
+                            </div>
+                          )}
                           {group.items.map((lesson) => {
                             const isNext = !!nextLesson && lesson.id === nextLesson.id;
                             return (
@@ -734,7 +744,6 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
             </div>
           )}
         </section>
-      </div>
     </div>
   );
 }

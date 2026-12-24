@@ -202,11 +202,11 @@ export default function LessonView({
   ];
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
       <button className="btn-ghost -ml-4" onClick={onBack}><Icon name="back" /> Retour au cours</button>
       <ErrorBanner message={error} />
 
-      <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
+      <div className="space-y-6">
         <div className="min-w-0">
           <div className="pop-in">
             <div className="flex flex-wrap items-center gap-2">
@@ -444,7 +444,7 @@ export default function LessonView({
           )}
         </div>
 
-        <aside className="space-y-6 lg:sticky lg:top-24 lg:self-start">
+        <aside className="space-y-6">
           <PomodoroTimer courseId={courseId} lessonId={lesson.id} />
           <div className="card p-5">
             <h3 className="font-display text-lg font-extrabold">Progression</h3>
