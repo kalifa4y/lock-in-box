@@ -343,6 +343,7 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
   const [cancelling, setCancelling] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [openParts, setOpenParts] = useState<Set<string> | null>(null);
   const syncedRef = useRef(false);
   const prevStatus = useRef<string | null>(null);
   const toast = useToast();
@@ -464,12 +465,43 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
   const parts = course.parts || [];
   const logs = course.logs || [];
   const planDays = course.plan_days || {};
-  const byDay = new Map<number, Lesson[]>();
+  const partGroups: { key: string; idx: number; title: string; items: Lesson[] }[] = [];
+  const groupByKey = new Map<string, (typeof partGroups)[number]>();
   for (const lesson of lessons) {
-    const day = planDays[lesson.id] ?? lesson.day_number ?? 1;
-    if (!byDay.has(day)) byDay.set(day, []);
-    byDay.get(day)!.push(lesson);
+    const key = lesson.part_id || `idx-${lesson.part_idx ?? 0}`;
+    let g = groupByKey.get(key);
+    if (!g) {
+      const part = parts.find((p) => p.id === lesson.part_id) || parts.find((p) => p.idx === lesson.part_idx);
+      const idx = lesson.part_idx ?? (part ? part.idx : partGroups.length + 1);
+      g = { key, idx, title: part ? part.title : `Partie ${idx}`, items: [] };
+      groupByKey.set(key, g);
+      partGroups.push(g);
+    }
+    g.items.push(lesson);
   }
+  const nextLesson = lessons.find((l) => !l.completed_at);
+  const nextGroupKey = nextLesson ? nextLesson.part_id || `idx-${nextLesson.part_idx ?? 0}` : null;
+  const defaultOpenKey = nextGroupKey ?? partGroups[0]?.key ?? null;
+  const isGroupOpen = (key: string) => (openParts ? openParts.has(key) : key === defaultOpenKey);
+  const toggleGroup = (key: string) => {
+    setOpenParts((prev) => {
+      const cur = new Set<string>(prev ?? (defaultOpenKey ? [defaultOpenKey] : []));
+      if (cur.has(key)) cur.delete(key);
+      else cur.add(key);
+      return cur;
+    });
+  };
+  const jumpToCurrent = () => {
+    if (!nextLesson || !nextGroupKey) return;
+    setOpenParts((prev) => {
+      const cur = new Set<string>(prev ?? []);
+      cur.add(nextGroupKey);
+      return cur;
+    });
+    window.setTimeout(() => {
+      document.getElementById(`lesson-card-${nextLesson.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 80);
+  };
   const doneCount = lessons.filter((l) => l.completed_at).length;
   const pct = lessons.length ? Math.round((doneCount / lessons.length) * 100) : 0;
   const partsReady = parts.filter((p) => p.status === "ready").length;
@@ -651,27 +683,54 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
               {course.status !== "processing" && <button className="btn-green mt-4" onClick={launch}><Icon name="play" size={18} /> Traiter</button>}
             </div>
           ) : (
-            <div className="mt-4 space-y-8">
-              {[...byDay.entries()].sort((a, b) => a[0] - b[0]).map(([day, dayLessons]) => (
-                <div key={day} className="relative pl-14">
-                  <span className="absolute left-0 top-0 flex h-11 w-11 items-center justify-center rounded-full border-[3px] border-ink bg-sun font-display text-lg font-black shadow-chunky">{day}</span>
-                  <span className="absolute bottom-0 left-[21px] top-12 w-[3px] rounded bg-ink/10" aria-hidden="true" />
-                  <div className="mt-1 space-y-2.5">
-                    {dayLessons.map((lesson) => (
-                      <button key={lesson.id} onClick={() => onOpenLesson(lesson.id, course.source_url)} className="card pop-in flex w-full items-center gap-3 p-4 text-left transition-all hover:-translate-y-0.5" style={{ boxShadow: "0 4px 0 rgba(32,36,46,0.12)" }}>
-                        <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${lesson.completed_at ? "bg-lock-deep text-white" : "bg-cream text-ink/75"}`}>
-                          {lesson.completed_at ? <Icon name="check" size={22} /> : <Icon name="play" size={20} />}
+            <div className="mt-4">
+              {nextLesson && (
+                <button className="btn-white mb-4 !min-h-[44px]" onClick={jumpToCurrent}>
+                  <Icon name="play" size={18} /> Aller à ma leçon en cours
+                </button>
+              )}
+              <div className="space-y-3">
+                {partGroups.map((group) => {
+                  const open = isGroupOpen(group.key);
+                  const totalMin = group.items.reduce((s, l) => s + (l.minutes || 0), 0);
+                  const doneInGroup = group.items.filter((l) => l.completed_at).length;
+                  const groupDone = doneInGroup === group.items.length;
+                  const groupState = groupDone ? "Terminé" : doneInGroup > 0 || group.key === defaultOpenKey ? "En cours" : "À venir";
+                  return (
+                    <div key={group.key} className="card pop-in p-4">
+                      <button type="button" className="flex min-h-[44px] w-full items-center gap-3 text-left" aria-expanded={open} aria-controls={`part-lessons-${group.key}`} onClick={() => toggleGroup(group.key)}>
+                        <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-[3px] border-ink font-display text-lg font-black shadow-chunky ${groupDone ? "bg-lock-deep text-white" : "bg-sun"}`}>
+                          {groupDone ? <Icon name="check" size={20} /> : group.idx}
                         </span>
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate font-display text-lg font-extrabold leading-snug">{lesson.title}</span>
-                          <span className="block text-sm font-semibold text-ink/70">{lesson.kind === "remediation" ? "Mini-leçon · " : ""}{lesson.minutes} min</span>
+                          <span className="block font-display text-lg font-extrabold leading-snug">Partie {group.idx} — {group.title}</span>
+                          <span className="block text-sm font-semibold text-ink/70">{group.items.length} leçon{group.items.length > 1 ? "s" : ""} · ~{totalMin} min · {groupState}</span>
                         </span>
-                        <span className="shrink-0 font-display font-black text-ink/60">→</span>
+                        <span aria-hidden="true" className={`shrink-0 font-display text-xl font-black leading-none transition-transform ${open ? "rotate-180" : ""}`}>⌄</span>
                       </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
+                      {open && (
+                        <div id={`part-lessons-${group.key}`} className="mt-3 space-y-2.5">
+                          {group.items.map((lesson) => {
+                            const isNext = !!nextLesson && lesson.id === nextLesson.id;
+                            return (
+                              <button key={lesson.id} id={`lesson-card-${lesson.id}`} onClick={() => onOpenLesson(lesson.id, course.source_url)} className="card flex w-full items-center gap-3 p-4 text-left transition-all hover:-translate-y-0.5" style={{ boxShadow: "0 4px 0 rgba(32,36,46,0.12)" }}>
+                                <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${lesson.completed_at ? "bg-lock-deep text-white" : isNext ? "bg-sun text-ink" : "bg-cream text-ink/75"}`}>
+                                  {lesson.completed_at ? <Icon name="check" size={22} /> : <Icon name="play" size={20} />}
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate font-display text-lg font-extrabold leading-snug">{lesson.title}</span>
+                                  <span className="block text-sm font-semibold text-ink/70">{lesson.kind === "remediation" ? "Mini-leçon · " : ""}Jour {planDays[lesson.id] ?? lesson.day_number ?? 1} · {lesson.minutes} min{isNext ? " · À continuer" : ""}</span>
+                                </span>
+                                <span className="shrink-0 font-display font-black text-ink/60">→</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </section>
