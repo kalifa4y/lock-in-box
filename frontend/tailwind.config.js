@@ -14,7 +14,7 @@ export default {
         grape: "#A39E93",
       },
       fontFamily: {
-        display: ["Segoe UI Variable Display", "ui-rounded", "Segoe UI", "system-ui", "sans-serif"],
+        display: ["'YouTube Marquee'", "'Segoe UI Variable Display'", "ui-rounded", "Segoe UI", "system-ui", "sans-serif"],
         body: ["Segoe UI Variable Text", "Segoe UI", "system-ui", "sans-serif"],
       },
       boxShadow: {
