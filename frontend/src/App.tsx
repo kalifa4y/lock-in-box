@@ -137,7 +137,7 @@ function Shell() {
       </main>
       <footer className="mt-16 overflow-hidden border-t-2 border-ink/10">
         <p className="mx-auto max-w-6xl px-4 pt-6 text-sm font-semibold text-ink/70 sm:px-6">LOCK-IN · tout reste sur ton ordinateur.</p>
-        <div aria-hidden="true" className="pointer-events-none mt-1 select-none text-center font-display text-[clamp(84px,17vw,240px)] leading-[0.78] tracking-tight text-ink/10">
+        <div aria-hidden="true" className="footer-wordmark pointer-events-none mt-1 select-none text-center text-[clamp(110px,22vw,320px)] leading-[0.82] text-ink/10">
           <span className="block translate-y-[24%]">LOCK-IN</span>
         </div>
       </footer>
