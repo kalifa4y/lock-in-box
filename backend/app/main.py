@@ -38,6 +38,7 @@ _whisper_download_state: dict = {"state": "idle", "model": None, "message": None
 # Initialize at import time (idempotent) so the app works under uvicorn,
 # TestClient, and any embedding without relying on startup events.
 store.init_db()
+store.reset_stale_processing()
 providers.get_config()
 
 
@@ -261,10 +262,15 @@ def delete_course(course_id: str):
 @app.post("/api/courses/{course_id}/process")
 def process_course(course_id: str):
     course = _course_row(course_id)
+    restarted = False
     if course["status"] == "processing":
-        raise HTTPException(409, "Traitement déjà en cours.")
+        if pipeline.is_active(course_id):
+            raise HTTPException(409, "Traitement déjà en cours.")
+        # Stale state left by a stopped server: reset and restart cleanly.
+        store.reset_stale_processing(course_id)
+        restarted = True
     pipeline.start_processing(course_id)
-    return {"ok": True}
+    return {"ok": True, "restarted": restarted}
 
 
 @app.get("/api/courses/{course_id}/assets/{name}")

@@ -417,7 +417,28 @@ def _process_pdf_part(course: dict, part: dict, cdir: Path, pages: list[dict]) -
     _log(course_id, part_id, f"Partie PDF prête : {total} leçon(s).")
 
 
+import threading as _threading
+
+_active_lock = _threading.Lock()
+_active_courses: set[str] = set()
+
+
+def is_active(course_id: str) -> bool:
+    with _active_lock:
+        return course_id in _active_courses
+
+
 def process_course(course_id: str) -> None:
+    with _active_lock:
+        _active_courses.add(course_id)
+    try:
+        _process_course_inner(course_id)
+    finally:
+        with _active_lock:
+            _active_courses.discard(course_id)
+
+
+def _process_course_inner(course_id: str) -> None:
     course = _course(course_id)
     cdir = store.course_dir(course_id)
     _set_course(course_id, status="processing", error=None)

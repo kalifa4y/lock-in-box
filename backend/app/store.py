@@ -135,6 +135,32 @@ def init_db() -> None:
         conn.executescript(SCHEMA)
 
 
+def reset_stale_processing(course_id: str | None = None) -> list[str]:
+    """Reset 'processing' rows left behind by a stopped/killed server.
+
+    Returns the affected course ids. Safe to call at startup: a fresh
+    server has no active worker threads yet.
+    """
+    affected: list[str] = []
+    with connect() as conn:
+        if course_id:
+            rows = conn.execute("SELECT id FROM courses WHERE id=? AND status='processing'", (course_id,)).fetchall()
+        else:
+            rows = conn.execute("SELECT id FROM courses WHERE status='processing'").fetchall()
+        affected = [r["id"] for r in rows]
+        for cid in affected:
+            conn.execute("UPDATE parts SET status='pending' WHERE course_id=? AND status='processing'", (cid,))
+            ready = conn.execute("SELECT COUNT(*) n FROM parts WHERE course_id=? AND status='ready'", (cid,)).fetchone()["n"]
+            conn.execute(
+                "UPDATE courses SET status=? WHERE id=?",
+                ("partial" if ready else "created", cid),
+            )
+        conn.commit()
+    for cid in affected:
+        log(cid, None, "warn", "Traitement interrompu (arrêt du serveur) — tu peux le relancer.")
+    return affected
+
+
 def log(course_id: str | None, part_id: str | None, level: str, message: str) -> None:
     with connect() as conn:
         conn.execute(

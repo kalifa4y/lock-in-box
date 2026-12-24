@@ -557,7 +557,12 @@ def adaptive_transcript(
     duration = max(0.0, part_end - part_start)
     ranges: list[tuple[float, float]] = []
     if duration <= FULL_WHISPER_MAX_SECONDS:
-        ranges.append((part_start, part_end))
+        # Split into 10-minute ranges so progress logs keep moving during
+        # long transcriptions instead of silence until the part is done.
+        t = part_start
+        while t < part_end:
+            ranges.append((t, min(t + 600, part_end)))
+            t += 600
         mode = "full"
     else:
         mode = "adaptive"
@@ -578,7 +583,9 @@ def adaptive_transcript(
             continue
         slice_path = work_dir / f"whisper_{ri}.wav"
         try:
+            say(f"Extraction audio plage {ri+1}/{len(ranges)} ({int(r_end - r_start)} s)…")
             slice_audio(audio_path, r_start, r_end, slice_path)
+            say(f"Transcription plage {ri+1}/{len(ranges)} en cours…")
             got = transcribe_slice(slice_path)
             for s in got:
                 whisper_segs.append({"start": s["start"] + r_start, "end": s["end"] + r_start, "text": s["text"]})

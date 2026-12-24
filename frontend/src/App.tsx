@@ -322,6 +322,17 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
           {course.status === "processing" && (
             <div className="mt-2 h-2 overflow-hidden rounded-full bg-ink/10" aria-label="Traitement en cours"><div className="h-full w-1/3 animate-pulse rounded-full bg-sun" /></div>
           )}
+          {course.status === "processing" && (() => {
+            const logs: any[] = course.logs || [];
+            const lastAt = logs.length ? new Date(logs[logs.length - 1].created_at).getTime() : NaN;
+            const stale = Number.isFinite(lastAt) && Date.now() - lastAt > 120_000;
+            return stale ? (
+              <div className="pop-in mt-3 flex flex-wrap items-center gap-3 rounded-2xl bg-berry/10 p-3">
+                <p className="font-semibold">Aucun progrès depuis 2 minutes — le traitement semble interrompu.</p>
+                <button className="btn-green !min-h-[44px] !py-2" disabled={launching} onClick={launch}>{launching ? <Spinner size={18} /> : null} Relancer le traitement</button>
+              </div>
+            ) : null;
+          })()}
         </div>
         {course.status !== "processing" ? (
           <button className="btn-green" disabled={launching} onClick={launch}>{launching ? <Spinner size={18} /> : <Icon name="play" size={18} />} {launching ? "Lancement…" : lessons.length ? "Continuer le traitement" : "Traiter"}</button>
