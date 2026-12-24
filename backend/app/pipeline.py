@@ -330,7 +330,10 @@ def _describe_frames(
         ep = providers.resolve("vision")
     except providers.ProviderError:
         ep = None
+    if frames:
+        _log(course_id, part_id, f"Analyse des captures : {len(frames)} image(s), descriptions visuelles max {limit}…")
     done = 0
+    vision_done = 0
     consecutive_errors = 0
     for frame in frames:
         _check_cancelled(course_id, cancel_event)
@@ -353,7 +356,10 @@ def _describe_frames(
                     if description:
                         source = "vision"
                         done += 1
+                        vision_done += 1
                         consecutive_errors = 0
+                        if vision_done % 5 == 0:
+                            _log(course_id, part_id, f"Descriptions visuelles : {vision_done}/{limit} captures.")
             except Exception as exc:
                 consecutive_errors += 1
                 _log(course_id, part_id, f"Description visuelle impossible pour une capture : {exc}", "warn")
@@ -363,6 +369,8 @@ def _describe_frames(
             description = f"Capture à {_fmt_ts(frame.get('at_sec', 0))}." + (f" Contexte parlé : {near}" if near else "")
         frame["description"] = description
         frame["description_source"] = source
+    if frames:
+        _log(course_id, part_id, f"Captures décrites : {vision_done} par vision, {len(frames) - vision_done} via la transcription.")
     return frames
 
 
@@ -424,6 +432,7 @@ def _process_youtube_part(course: dict, part: dict, cdir: Path, cancel_event: th
         while t < end and len(times) < 24:
             times.append(t)
             t += 240
+        _log(course_id, part_id, f"Extraction des captures : {len(times)} image(s)…")
         for n, at in enumerate(times):
             _check_cancelled(course_id, cancel_event)
             dest = frame_dir / f"p{part['idx']}_f{n}.jpg"
@@ -431,16 +440,21 @@ def _process_youtube_part(course: dict, part: dict, cdir: Path, cancel_event: th
                 media.extract_frame(video_url, at, dest)
                 frames.append({"path": str(dest), "name": dest.name, "at_sec": at,
                                "url": f"/api/courses/{course_id}/assets/{dest.name}"})
+                _log(course_id, part_id, f"Capture {n+1}/{len(times)} @{_fmt_ts(at)} enregistrée.")
             except Exception as exc:
                 _log(course_id, part_id, f"Capture @{_fmt_ts(at)} impossible : {exc}", "warn")
         frames = _describe_frames(frames, segments, course_id, part_id, cancel_event=cancel_event)
-        for n, at in enumerate(media.find_cue_moments(segments, start, end)):
+        cue_moments = media.find_cue_moments(segments, start, end)
+        if cue_moments:
+            _log(course_id, part_id, f"Extraction des extraits vidéo : {len(cue_moments)} clip(s)…")
+        for n, at in enumerate(cue_moments):
             _check_cancelled(course_id, cancel_event)
             dest = clip_dir / f"p{part['idx']}_c{n}.mp4"
             try:
                 media.extract_clip(video_url, at, 18, dest, audio_src=audio_path)
                 clips.append({"path": str(dest), "name": dest.name, "at_sec": at,
                               "url": f"/api/courses/{course_id}/assets/{dest.name}"})
+                _log(course_id, part_id, f"Extrait vidéo {n+1}/{len(cue_moments)} @{_fmt_ts(at)} enregistré.")
             except Exception as exc:
                 _log(course_id, part_id, f"Clip @{_fmt_ts(at)} impossible : {exc}", "warn")
 
@@ -448,10 +462,10 @@ def _process_youtube_part(course: dict, part: dict, cdir: Path, cancel_event: th
     total_lessons = 0
     with store.connect() as conn:
         conn.execute("DELETE FROM lessons WHERE part_id=?", (part_id,))
-    for chunk_text, chunk_segs in _chunks(ref_segments):
+    lesson_chunks = [(ct, cs) for ct, cs in _chunks(ref_segments) if ct.strip()]
+    for ci, (chunk_text, chunk_segs) in enumerate(lesson_chunks, 1):
         _check_cancelled(course_id, cancel_event)
-        if not chunk_text.strip():
-            continue
+        _log(course_id, part_id, f"Rédaction des leçons : bloc {ci}/{len(lesson_chunks)}…")
         lessons = generate_lessons(
             chunk_text,
             course["language"],
@@ -493,8 +507,10 @@ def _process_pdf_part(course: dict, part: dict, cdir: Path, pages: list[dict], c
     with store.connect() as conn:
         conn.execute("DELETE FROM lessons WHERE part_id=?", (part_id,))
     total = 0
-    for chunk_text, chunk_segs in _chunks(segments):
+    pdf_chunks = [(ct, cs) for ct, cs in _chunks(segments) if ct.strip()]
+    for ci, (chunk_text, chunk_segs) in enumerate(pdf_chunks, 1):
         _check_cancelled(course_id, cancel_event)
+        _log(course_id, part_id, f"Rédaction des leçons : bloc {ci}/{len(pdf_chunks)}…")
         lessons = generate_lessons(
             chunk_text,
             course["language"],

@@ -212,13 +212,17 @@ def download_audio(url: str, dest_dir: Path, log_cb=None) -> Path:
     if existing:
         return existing[0]
 
+    progress = {"last": -10}
+
     def hook(d):
         if d.get("status") == "downloading" and log_cb:
             total = d.get("total_bytes_estimate") or d.get("total_bytes") or 0
             done = d.get("downloaded_bytes") or 0
             if total:
                 pct = int(done * 100 / total)
-                log_cb(f"Téléchargement audio : {pct}%")
+                if pct >= progress["last"] + 10:
+                    progress["last"] = pct
+                    log_cb(f"Téléchargement audio : {pct}%")
 
     opts = {
         "format": "bestaudio/best",

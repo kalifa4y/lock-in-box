@@ -517,10 +517,10 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
           )}
           {course.status === "processing" && (() => {
             const lastAt = logs.length ? new Date(logs[logs.length - 1].created_at).getTime() : NaN;
-            const stale = Number.isFinite(lastAt) && Date.now() - lastAt > 120_000;
+            const stale = Number.isFinite(lastAt) && Date.now() - lastAt > 180_000;
             return stale ? (
               <div className="pop-in mt-3 flex flex-wrap items-center gap-3 rounded-2xl bg-berry/15 p-3">
-                <p className="font-semibold">Aucun progrès depuis 2 minutes — le traitement semble interrompu.</p>
+                <p className="font-semibold">Aucun progrès depuis 3 minutes — le traitement semble interrompu.</p>
                 <button className="btn-green !min-h-[44px] !py-2" disabled={launching} onClick={launch}>
                   {launching ? <Spinner size={18} /> : null} Relancer
                 </button>
