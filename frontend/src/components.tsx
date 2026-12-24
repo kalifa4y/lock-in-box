@@ -3,24 +3,28 @@ import { api } from "./api";
 
 export function Icon({ name, size = 20 }: { name: string; size?: number }) {
   const paths: Record<string, ReactNode> = {
-    play: <path d="M7 4.5v15l13-7.5-13-7.5z" fill="currentColor" stroke="none" />,
+    play: <path d="M6 4.5v15l13-7.5-13-7.5z" fill="currentColor" stroke="none" />,
     check: <path d="M4 12.5 9.5 18 20 6" />,
     clock: (<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3.5 2" /></>),
     gear: (<><circle cx="12" cy="12" r="3.2" /><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1" /></>),
-    chat: <path d="M4 5h16v11H9l-5 4V5z" />,
-    back: <path d="M15 5l-7 7 7 7" />,
-    next: <path d="M9 5l7 7-7 7" />,
+    chat: <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />,
+    back: <path d="m15 18-6-6 6-6" />,
+    next: <path d="m9 18 6-6-6-6" />,
+    chevronDown: <path d="m6 9 6 6 6-6" />,
+    arrowRight: (<><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></>),
     stop: <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" />,
-    trash: (<><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" /></>),
-    upload: (<><path d="M12 16V4m0 0 4.5 4.5M12 4 7.5 8.5" /><path d="M4 17v2a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-2" /></>),
-    home: (<><path d="M4 11 12 4l8 7v9H4v-9z" /><path d="M9.5 20v-6h5v6" /></>),
-    target: (<><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="5" /><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" /></>),
-    refresh: (<><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v4h-4" /></>),
-    lock: (<><rect x="5" y="10.5" width="14" height="9.5" rx="2.5" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" /></>),
+    trash: (<><path d="M3 6h18" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /><path d="M10 11v6" /><path d="M14 11v6" /></>),
+    upload: (<><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m17 8-5-5-5 5" /><path d="M12 3v12" /></>),
+    home: (<><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><path d="M9 22V12h6v10" /></>),
+    target: (<><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="5" /><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" /></>),
+    refresh: (<><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /></>),
+    lock: (<><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></>),
     pause: (<><rect x="6" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none" /><rect x="14" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none" /></>),
+    sun: (<><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.9 4.9 1.4 1.4" /><path d="m17.7 17.7 1.4 1.4" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.3 17.7-1.4 1.4" /><path d="m19.1 4.9-1.4 1.4" /></>),
+    moon: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />,
   };
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {paths[name] ?? paths.lock}
     </svg>
   );
@@ -175,7 +179,9 @@ export function PomodoroTimer({ courseId, lessonId }: { courseId?: string; lesso
   return (
     <div className="card p-5">
       <div className="flex items-center gap-3">
-        <img src="/logo-lockin.png" alt="" className="h-9 w-auto ring-1 ring-white/15" />
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-lock-deep/15 text-lock-deep">
+          <Icon name="clock" size={20} />
+        </span>
         <div>
           <p className="font-display text-lg font-extrabold leading-tight">Session focus</p>
         </div>
@@ -314,9 +320,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   };
 
   const styles: Record<ToastKind, { cls: string; icon: ReactNode }> = {
-    success: { cls: "border-white bg-white text-black", icon: <Icon name="check" size={18} /> },
+    success: { cls: "border-ink bg-ink text-paper", icon: <Icon name="check" size={18} /> },
     error: { cls: "border-[#FF0421] bg-[#FF0421] text-white", icon: <span className="font-display text-lg font-black leading-none">!</span> },
-    info: { cls: "border-white/15 bg-[#26262E] text-white", icon: <Icon name="clock" size={18} /> },
+    info: { cls: "border-ink/15 bg-cream text-ink", icon: <Icon name="clock" size={18} /> },
   };
 
   return (
@@ -354,8 +360,8 @@ export function StatusChip({ status }: { status: string }) {
   const map: Record<string, { label: string; cls: string }> = {
     created: { label: "À traiter", cls: "bg-ink/10 text-ink/80" },
     processing: { label: "En cours", cls: "bg-lock/20 text-lock-deep" },
-    ready: { label: "Prêt", cls: "bg-white text-black" },
-    partial: { label: "Presque prêt", cls: "bg-white/10 text-ink" },
+    ready: { label: "Prêt", cls: "bg-ink text-paper" },
+    partial: { label: "Presque prêt", cls: "bg-ink/10 text-ink" },
     failed: { label: "À réessayer", cls: "bg-berry/25 text-berry-dark" },
     pending: { label: "En attente", cls: "bg-ink/10 text-ink/80" },
   };

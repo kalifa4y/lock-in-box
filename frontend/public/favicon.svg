@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="LOCK-IN">
-  <rect width="128" height="128" rx="24" fill="#FF0421" />
-  <path fill="#FFFFFF" d="M 54.89 24.00 L 66.60 24.00 L 66.60 95.35 L 73.11 95.35 L 73.11 104.00 L 54.89 104.00 Z" />
+  <rect x="2" y="2" width="124" height="124" rx="22" fill="#0D0D10" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="3" />
+  <path fill="#FFFFFF" d="M32 28h21v56h25v17H32z" />
+  <rect x="74" y="57" width="27" height="15" fill="#FF0421" />
 </svg>

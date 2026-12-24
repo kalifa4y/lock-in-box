@@ -4,14 +4,21 @@ export default {
   theme: {
     extend: {
       colors: {
-        ink: "#F4F1EA",
-        paper: "#0D0D10",
-        cream: "#17171C",
-        lock: { DEFAULT: "#FF0421", dark: "#C7041B", deep: "#FF0421" },
-        sun: "#FF0421",
-        berry: { DEFAULT: "#FF0421", dark: "#FF7A6B" },
-        sky2: "#A8A29E",
-        grape: "#A39E93",
+        ink: "rgb(var(--ink) / <alpha-value>)",
+        paper: "rgb(var(--paper) / <alpha-value>)",
+        cream: "rgb(var(--cream) / <alpha-value>)",
+        lock: {
+          DEFAULT: "rgb(var(--lock) / <alpha-value>)",
+          dark: "rgb(var(--lock-dark) / <alpha-value>)",
+          deep: "rgb(var(--lock-deep) / <alpha-value>)",
+        },
+        sun: "rgb(var(--sun) / <alpha-value>)",
+        berry: {
+          DEFAULT: "rgb(var(--berry) / <alpha-value>)",
+          dark: "rgb(var(--berry-dark) / <alpha-value>)",
+        },
+        sky2: "rgb(var(--sky2) / <alpha-value>)",
+        grape: "rgb(var(--grape) / <alpha-value>)",
       },
       fontFamily: {
         display: ["'YouTube Marquee'", "'Segoe UI Variable Display'", "ui-rounded", "Segoe UI", "system-ui", "sans-serif"],

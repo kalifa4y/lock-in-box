@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/preview.png" alt="Lockin" width="100%">
+  <img src="docs/preview.png" alt="LOCK-IN" width="100%">
 </p>
 
-# Lockin
+# LOCK-IN
 
 Regarde moins. Refais. Apprends.
 

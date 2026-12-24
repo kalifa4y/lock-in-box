@@ -377,9 +377,11 @@ export default function LessonView({
           )}
 
           <section className="card pop-in mt-6 p-6 sm:p-8" aria-label="Tuteur">
-            <div className="flex items-start gap-4">
-              <img src="/logo-lockin.png" alt="" className="h-10 w-auto shrink-0 ring-1 ring-white/15" />
-              <h2 className="self-center font-display text-2xl font-extrabold">Tuteur</h2>
+            <div className="flex items-center gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-lock-deep/15 text-lock-deep">
+                <Icon name="chat" size={20} />
+              </span>
+              <h2 className="font-display text-2xl font-extrabold">Tuteur</h2>
             </div>
             <div className="mt-5 flex flex-wrap gap-2">
               {modeLabels.map(([mode, label]) => (

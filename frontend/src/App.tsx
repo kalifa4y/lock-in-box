@@ -60,6 +60,22 @@ export default function App() {
 
 function Shell() {
   const [view, setView] = useState<View>(() => parseHash());
+  const [theme, setTheme] = useState<"dark" | "light">(() =>
+    document.documentElement.dataset.theme === "light" ? "light" : "dark",
+  );
+
+  const toggleTheme = () => {
+    setTheme((prev) => {
+      const next = prev === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      try {
+        window.localStorage.setItem("lockin-theme", next);
+      } catch {
+        /* stockage indisponible : le choix reste pour la session */
+      }
+      return next;
+    });
+  };
 
   const navigate = useCallback((next: View) => {
     setView(next);
@@ -79,8 +95,11 @@ function Shell() {
     <div className="min-h-screen">
       <header className="sticky top-0 z-40 border-b-2 border-ink/10 bg-paper/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-3 sm:px-6">
-          <button className="flex min-h-[44px] items-center" onClick={() => navigate({ name: "home" })} aria-label="Lockin — accueil">
-            <img src="/logo-lockin.png" alt="" className="h-10 w-auto ring-1 ring-white/15" />
+          <button className="flex min-h-[56px] items-center rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-lock-deep" onClick={() => navigate({ name: "home" })} aria-label="LOCK-IN — accueil">
+            <img src="/logo-lockin.svg" alt="" className="logo-svg h-11 w-auto sm:h-14" />
+          </button>
+          <button className="btn-ghost ml-1 !px-3" onClick={toggleTheme} aria-label={theme === "dark" ? "Passer en mode clair" : "Passer en mode sombre"} title={theme === "dark" ? "Mode clair" : "Mode sombre"}>
+            <Icon name={theme === "dark" ? "sun" : "moon"} size={20} />
           </button>
           <nav className="ml-auto flex items-center gap-1.5" aria-label="Navigation principale">
             <button className={view.name === "settings" ? "btn-ghost" : "btn-green !min-h-[44px] !px-4 !py-2 text-sm"} onClick={() => navigate({ name: "home" })}>
@@ -114,8 +133,11 @@ function Shell() {
         )}
         {view.name === "settings" && <SettingsView />}
       </main>
-      <footer className="border-t-2 border-ink/10 py-6">
-        <p className="mx-auto max-w-6xl px-4 text-sm font-semibold text-ink/70 sm:px-6">Lockin · tout reste sur ton ordinateur.</p>
+      <footer className="mt-16 overflow-hidden border-t-2 border-ink/10">
+        <p className="mx-auto max-w-6xl px-4 pt-6 text-sm font-semibold text-ink/70 sm:px-6">LOCK-IN · tout reste sur ton ordinateur.</p>
+        <div aria-hidden="true" className="pointer-events-none mt-1 select-none text-center font-display text-[clamp(84px,17vw,240px)] leading-[0.78] tracking-tight text-ink/10">
+          <span className="block translate-y-[24%]">LOCK-IN</span>
+        </div>
       </footer>
     </div>
   );
@@ -222,12 +244,19 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
       <ErrorBanner message={error} />
-      <section className="pop-in grid items-start gap-10 lg:grid-cols-[1fr_1fr]">
+      <section className="pop-in grid items-center gap-10 lg:grid-cols-[1fr_1fr]">
         <div>
-          <h1 className="font-display text-5xl font-black leading-[1.05] sm:text-6xl">
+          <h1 className="font-display text-5xl font-black leading-[1.02] tracking-tight sm:text-6xl">
             Une longue vidéo.<br /><span className="text-lock-deep">Un cours à faire.</span>
           </h1>
-          <img src="/logo-lockin-bleed.png" alt="Lockin" className="mt-8 w-[360px] max-w-full ring-1 ring-white/15" />
+          <p className="mt-5 max-w-md text-lg leading-relaxed text-ink/70">
+            Colle un lien ou dépose un PDF : Lockin le découpe en leçons courtes, jour par jour, et tu les enchaînes sans interruption.
+          </p>
+          <ul className="mt-6 space-y-2.5 text-sm font-semibold text-ink/75">
+            <li className="flex items-center gap-2.5"><span className="text-lock-deep"><Icon name="lock" size={18} /></span> 100 % local — tes cours restent sur ton ordinateur</li>
+            <li className="flex items-center gap-2.5"><span className="text-lock-deep"><Icon name="target" size={18} /></span> Un plan jour par jour, sans te perdre</li>
+            <li className="flex items-center gap-2.5"><span className="text-lock-deep"><Icon name="play" size={18} /></span> Reprends exactement où tu t’étais arrêté</li>
+          </ul>
         </div>
 
         <div className="card p-6">
@@ -267,29 +296,31 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
             </div>
           )}
 
-          <div className="mt-5 flex gap-2.5">
-            <button className="btn-white flex-1" disabled={!urlValid || busy !== ""} onClick={doPreview}>
-              {busy === "preview" ? <Spinner size={18} /> : null} Vérifier
-            </button>
-            <button className="btn-green flex-[2]" disabled={!urlValid || busy !== ""} onClick={createFromYoutube}>
+          <div className="mt-5 flex items-center gap-3">
+            <button className="btn-green flex-1" disabled={!urlValid || busy !== ""} onClick={createFromYoutube}>
               {busy === "create" ? <Spinner size={18} /> : <Icon name="play" size={18} />} {busy === "create" ? "Création…" : "Transformer"}
+            </button>
+            <button className="btn-ghost" disabled={!urlValid || busy !== ""} onClick={doPreview}>
+              {busy === "preview" ? <Spinner size={18} /> : null} Vérifier
             </button>
           </div>
 
-          <div className="my-6 flex items-center gap-3 text-xs font-extrabold uppercase tracking-widest text-ink/65">
-            <span className="h-0.5 flex-1 rounded bg-ink/15" /> PDF <span className="h-0.5 flex-1 rounded bg-ink/15" />
-          </div>
-          <label className="block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="pdf-file">Document PDF</label>
-          <input
-            id="pdf-file"
-            type="file"
-            accept="application/pdf"
-            onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)}
-            className="field mt-1.5 file:mr-3 file:rounded-lg file:border-0 file:bg-lock-deep file:px-3 file:py-1.5 file:font-display file:font-bold file:text-white"
-          />
-          <button className="btn-sun mt-3 w-full" disabled={!pdfFile || busy !== ""} onClick={createFromPdf}>
-            {busy === "pdf" ? <Spinner size={18} /> : <Icon name="upload" size={18} />} {busy === "pdf" ? "Lecture…" : "Transformer le PDF"}
-          </button>
+          <details className="mt-6">
+            <summary className="cursor-pointer text-sm font-extrabold uppercase tracking-wide text-ink/70">Ou transformer un document PDF</summary>
+            <div className="mt-4">
+              <label className="block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="pdf-file">Document PDF</label>
+              <input
+                id="pdf-file"
+                type="file"
+                accept="application/pdf"
+                onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)}
+                className="field mt-1.5 file:mr-3 file:rounded-lg file:border-0 file:bg-ink file:px-3 file:py-1.5 file:font-display file:font-bold file:text-paper"
+              />
+              <button className="btn-white mt-3 w-full" disabled={!pdfFile || busy !== ""} onClick={createFromPdf}>
+                {busy === "pdf" ? <Spinner size={18} /> : <Icon name="upload" size={18} />} {busy === "pdf" ? "Lecture…" : "Transformer le PDF"}
+              </button>
+            </div>
+          </details>
         </div>
       </section>
 
@@ -300,7 +331,7 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
         </div>
         {courses.length === 0 ? (
           <div className="card mt-5 p-10 text-center">
-            <img src="/logo-lockin.png" alt="" className="mx-auto w-44 ring-1 ring-white/15" />
+            <img src="/logo-lockin.svg" alt="" className="logo-svg mx-auto h-10 w-auto opacity-25" />
             <p className="mt-3 font-semibold text-ink/70">Aucun cours. Colle un lien pour commencer.</p>
           </div>
         ) : (
@@ -657,7 +688,7 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
           <h2 className="font-display text-2xl font-extrabold">Parcours</h2>
           {lessons.length === 0 ? (
             <div className="card mt-4 p-8 text-center">
-              <img src="/logo-lockin.png" alt="" className="mx-auto w-44 ring-1 ring-white/15" />
+              <img src="/logo-lockin.svg" alt="" className="logo-svg mx-auto h-10 w-auto opacity-25" />
               <p className="mt-3 font-semibold text-ink/70">{course.status === "processing" ? "Première partie en traitement…" : "Aucune leçon pour le moment."}</p>
               {course.status !== "processing" && <button className="btn-green mt-4" onClick={launch}><Icon name="play" size={18} /> Traiter</button>}
             </div>
@@ -692,14 +723,14 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
                   return (
                     <div key={group.key} className="card pop-in relative z-10 p-4">
                       <button type="button" className="flex min-h-[44px] w-full items-center gap-3 text-left" aria-expanded={open} aria-controls={`part-lessons-${group.key}`} onClick={() => toggleGroup(group.key)}>
-                        <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-[3px] border-white/25 font-display text-lg font-black ${groupDone ? "bg-white text-black" : "bg-sun"} ${group.key === nextGroupKey ? "ring-4 ring-white/30" : ""}`}>
+                        <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-[3px] border-ink/25 font-display text-lg font-black ${groupDone ? "bg-ink text-paper" : "bg-sun"} ${group.key === nextGroupKey ? "ring-4 ring-white/30" : ""}`}>
                           {groupDone ? <Icon name="check" size={20} /> : group.idx}
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block font-display text-lg font-extrabold leading-snug">Partie {group.idx} — {group.title}</span>
                           <span className="block text-sm font-semibold text-ink/70">{group.items.length > 0 ? <>{group.items.length} leçon{group.items.length > 1 ? "s" : ""} · ~{totalMin} min · {groupState}</> : groupState}</span>
                         </span>
-                        <span aria-hidden="true" className={`shrink-0 font-display text-xl font-black leading-none transition-transform ${open ? "rotate-180" : ""}`}>⌄</span>
+                        <span aria-hidden="true" className={`shrink-0 text-ink/70 transition-transform ${open ? "rotate-180" : ""}`}><Icon name="chevronDown" size={22} /></span>
                       </button>
                       {open && (
                         <div id={`part-lessons-${group.key}`} className="mt-3 space-y-2.5">
@@ -723,14 +754,14 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
                             const isNext = !!nextLesson && lesson.id === nextLesson.id;
                             return (
                               <button key={lesson.id} id={`lesson-card-${lesson.id}`} onClick={() => onOpenLesson(lesson.id, course.source_url)} className="card flex w-full items-center gap-3 p-4 text-left transition-all hover:-translate-y-0.5" style={{ boxShadow: "0 4px 0 rgba(32,36,46,0.12)" }}>
-                                <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${lesson.completed_at ? "bg-white text-black" : isNext ? "bg-sun text-ink" : "bg-cream text-ink/75"}`}>
+                                <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${lesson.completed_at ? "bg-ink text-paper" : isNext ? "bg-sun text-ink" : "bg-cream text-ink/75"}`}>
                                   {lesson.completed_at ? <Icon name="check" size={22} /> : <Icon name="play" size={20} />}
                                 </span>
                                 <span className="min-w-0 flex-1">
                                   <span className="block truncate font-display text-lg font-extrabold leading-snug">{lesson.title}</span>
                                   <span className="block text-sm font-semibold text-ink/70">{lesson.kind === "remediation" ? "Mini-leçon · " : ""}Jour {planDays[lesson.id] ?? lesson.day_number ?? 1} · {lesson.minutes} min{isNext ? " · À continuer" : ""}</span>
                                 </span>
-                                <span className="shrink-0 font-display font-black text-ink/60">→</span>
+                                <span className="shrink-0 text-ink/60"><Icon name="arrowRight" size={20} /></span>
                               </button>
                             );
                           })}

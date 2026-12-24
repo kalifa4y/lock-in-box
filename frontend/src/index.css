@@ -36,6 +36,38 @@
 }
 
 
+:root {
+  --paper: 13 13 16;
+  --ink: 244 241 234;
+  --cream: 23 23 28;
+  --lock: 255 4 33;
+  --lock-dark: 199 4 27;
+  --lock-deep: 255 4 33;
+  --sun: 255 4 33;
+  --berry: 255 4 33;
+  --berry-dark: 255 122 107;
+  --sky2: 168 162 158;
+  --grape: 163 158 147;
+}
+
+[data-theme="light"] {
+  --paper: 246 243 236;
+  --ink: 20 20 23;
+  --cream: 255 255 255;
+  --lock: 255 4 33;
+  --lock-dark: 199 4 27;
+  --lock-deep: 215 3 28;
+  --sun: 255 4 33;
+  --berry: 255 4 33;
+  --berry-dark: 199 4 27;
+  --sky2: 110 104 95;
+  --grape: 110 104 95;
+}
+
+[data-theme="light"] .logo-svg {
+  filter: invert(1);
+}
+
 body {
   @apply bg-paper text-ink font-body antialiased;
 }
