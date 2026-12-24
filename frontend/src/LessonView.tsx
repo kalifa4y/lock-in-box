@@ -185,22 +185,21 @@ export default function LessonView({
 
           {lesson.content && (
             <section className="card pop-in mt-6 p-6 sm:p-8" aria-label="Contenu de la leçon">
-              <h2 className="font-display text-2xl font-extrabold">La leçon</h2>
-              <div className="mt-3 max-w-[72ch] whitespace-pre-line text-[1.05rem] leading-relaxed text-ink/90">{lesson.content}</div>
+              <div className="max-w-[72ch] whitespace-pre-line text-[1.05rem] leading-relaxed text-ink/90">{lesson.content}</div>
             </section>
           )}
 
           {clips.length > 0 && (
             <section className="card pop-in mt-6 p-6" aria-label="Extraits vidéo">
-              <h2 className="font-display text-2xl font-extrabold">Voir le moment dans la vidéo</h2>
+              <h2 className="font-display text-2xl font-extrabold">Extraits</h2>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 {clips.map((clip: any, i: number) => (
                   <figure key={i} className="overflow-hidden rounded-2xl border-2 border-ink/10 bg-ink">
                     <video controls preload="metadata" className="aspect-video w-full bg-black" src={clip.url} />
                     <figcaption className="flex items-center justify-between px-3 py-2 text-sm font-bold text-white">
-                      <span>Extrait à {fmtTimestamp(clip.at_sec)}</span>
+                      <span>{fmtTimestamp(clip.at_sec)}</span>
                       {tsLink(clip.at_sec) && (
-                        <a className="underline decoration-sun decoration-2 underline-offset-2" href={tsLink(clip.at_sec)} target="_blank" rel="noreferrer">Ouvrir dans YouTube</a>
+                        <a className="underline decoration-sun decoration-2 underline-offset-2" href={tsLink(clip.at_sec)} target="_blank" rel="noreferrer">YouTube</a>
                       )}
                     </figcaption>
                   </figure>
@@ -211,7 +210,7 @@ export default function LessonView({
 
           {frames.length > 0 && (
             <section className="card pop-in mt-6 p-6" aria-label="Ce qui se passe à l’écran">
-              <h2 className="font-display text-2xl font-extrabold">Ce qui se passe à l’écran</h2>
+              <h2 className="font-display text-2xl font-extrabold">À l’écran</h2>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 {frames.map((frame: any, i: number) => (
                   <figure key={i} className="overflow-hidden rounded-2xl border-2 border-ink/10 bg-white">
@@ -219,9 +218,6 @@ export default function LessonView({
                     <figcaption className="p-3">
                       <div className="flex items-center justify-between gap-2">
                         <span className="rounded-full bg-ink/10 px-2.5 py-0.5 text-xs font-extrabold">{fmtTimestamp(frame.at_sec)}</span>
-                        <span className="text-[11px] font-bold uppercase tracking-wide text-ink/45">
-                          {frame.description_source === "vision" ? "Description IA de l’image" : "D’après la transcription"}
-                        </span>
                       </div>
                       {frame.description && <p className="mt-2 text-sm leading-relaxed text-ink/80">{frame.description}</p>}
                     </figcaption>
@@ -233,8 +229,7 @@ export default function LessonView({
 
           {steps.length > 0 && (
             <section className="card pop-in mt-6 p-6 sm:p-8" aria-label="Reproduction guidée">
-              <h2 className="font-display text-2xl font-extrabold">À toi de le faire</h2>
-              <p className="mt-1 text-ink/60">Reproduis chaque étape dans ton outil, puis coche quand c’est fait. Tu avances à ton rythme : on te croit sur parole.</p>
+              <h2 className="font-display text-2xl font-extrabold">À toi de jouer</h2>
               <ol className="mt-5 space-y-3">
                 {steps.map((step: any, i: number) => {
                   const done = doneSteps.includes(i);
@@ -252,22 +247,22 @@ export default function LessonView({
                         <p className={`font-display text-lg font-extrabold leading-snug ${done ? "text-ink/50 line-through decoration-lock/60 decoration-2" : ""}`}>
                           {i + 1}. {step.instruction}
                         </p>
-                        {step.expected && <p className="mt-1 text-ink/65"><span className="font-bold text-ink/80">Résultat attendu :</span> {step.expected}</p>}
+                        {step.expected && <p className="mt-1 text-ink/65"><span className="font-bold text-ink/80">Attendu :</span> {step.expected}</p>}
                       </div>
                     </li>
                   );
                 })}
               </ol>
               <button className="btn-green mt-6 w-full sm:w-auto" disabled={!allStepsDone || !!lesson.completed_at} onClick={complete}>
-                <Icon name="lock" /> {lesson.completed_at ? "Leçon terminée" : "C’est fait — terminer la leçon"}
+                <Icon name="lock" /> {lesson.completed_at ? "Terminée" : "Terminer la leçon"}
               </button>
-              {!allStepsDone && <p className="mt-2 text-sm text-ink/50">Coche toutes les étapes pour valider la leçon.</p>}
+
             </section>
           )}
 
           {quiz.length > 0 && (
             <section className="card pop-in mt-6 p-6 sm:p-8" aria-label="Quiz de validation">
-              <h2 className="font-display text-2xl font-extrabold">Vérifie que c’est acquis</h2>
+              <h2 className="font-display text-2xl font-extrabold">Quiz</h2>
               <div className="mt-5 space-y-6">
                 {quiz.map((q: any, qi: number) => (
                   <fieldset key={qi}>
@@ -299,18 +294,15 @@ export default function LessonView({
               </div>
               {!submitted ? (
                 <button className="btn-sun mt-6" disabled={Object.keys(answers).length < quiz.length} onClick={submitQuiz}>
-                  Valider mes réponses
+                  Valider
                 </button>
               ) : (
                 <div className="mt-6">
-                  <p className="font-display text-xl font-extrabold">
-                    Score : {quizResult?.score ?? "—"} % {quizResult && quizResult.score === 100 ? "— parfait, on avance." : ""}
-                  </p>
+                  <p className="font-display text-xl font-extrabold">Score : {quizResult?.score ?? "—"} %</p>
                   {quizResult?.needs_remediation && (
                     <div className="mt-3 rounded-2xl bg-cream p-4">
-                      <p className="font-semibold">Ce point mérite une reprise plus simple avant d’avancer.</p>
-                      <button className="btn-green mt-3" disabled={busy === "remediate"} onClick={remediateNow}>
-                        <Icon name="refresh" size={18} /> {busy === "remediate" ? "Préparation…" : "Créer une mini-leçon plus simple"}
+                      <button className="btn-green" disabled={busy === "remediate"} onClick={remediateNow}>
+                        <Icon name="refresh" size={18} /> {busy === "remediate" ? "…" : "Mini-leçon plus simple"}
                       </button>
                     </div>
                   )}
@@ -321,7 +313,7 @@ export default function LessonView({
 
           {glossary.length > 0 && (
             <section className="card pop-in mt-6 p-6" aria-label="Glossaire">
-              <h2 className="font-display text-2xl font-extrabold">Mots à garder en tête</h2>
+              <h2 className="font-display text-2xl font-extrabold">Glossaire</h2>
               <dl className="mt-4 grid gap-3 sm:grid-cols-2">
                 {glossary.map((g: any, i: number) => (
                   <div key={i} className="rounded-2xl bg-cream p-4">
@@ -336,10 +328,7 @@ export default function LessonView({
           <section className="card pop-in mt-6 p-6 sm:p-8" aria-label="Tuteur">
             <div className="flex items-start gap-4">
               <Mascot size={64} mood="focus" className="shrink-0" />
-              <div>
-                <h2 className="font-display text-2xl font-extrabold">Ton tuteur Lock-in</h2>
-                <p className="text-ink/60">Bloqué ? Demande une version plus simple, plus détaillée, un autre exemple — ou pose ta question.</p>
-              </div>
+              <h2 className="self-center font-display text-2xl font-extrabold">Tuteur</h2>
             </div>
             <div className="mt-5 flex flex-wrap gap-2">
               {Object.entries(modeLabels).map(([mode, label]) => (
@@ -355,7 +344,7 @@ export default function LessonView({
               <div className="pop-in mt-4 rounded-2xl bg-cream p-5">
                 <div className="whitespace-pre-line leading-relaxed">{tutorText}</div>
                 <button className="btn-green mt-4" disabled={busy === "save"} onClick={saveRemediation}>
-                  Enregistrer comme mini-leçon
+                  Ajouter en mini-leçon
                 </button>
               </div>
             )}
@@ -380,10 +369,10 @@ export default function LessonView({
                 className="field flex-1"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Ex. : je ne comprends pas l’étape 3, explique-moi autrement…"
+                placeholder="Ta question…"
               />
-              <button className="btn-green" type="submit" disabled={busy === "chat" || !chatInput.trim()}>
-                <Icon name="chat" size={18} /> Envoyer
+              <button className="btn-green" type="submit" aria-label="Envoyer" disabled={busy === "chat" || !chatInput.trim()}>
+                <Icon name="chat" size={18} />
               </button>
             </form>
           </section>
@@ -392,12 +381,8 @@ export default function LessonView({
         <aside className="space-y-6 lg:sticky lg:top-24 lg:self-start">
           <PomodoroTimer courseId={courseId} lessonId={lesson.id} />
           <div className="card p-5">
-            <h3 className="font-display text-lg font-extrabold">Ta progression</h3>
-            <div className="mt-3 space-y-2 text-sm font-semibold text-ink/70">
-              <p>Étapes faites : {doneSteps.length} / {steps.length}</p>
-              <p>Quiz : {lesson.best_score ? `${lesson.best_score} % (meilleur score)` : "pas encore tenté"}</p>
-              <p>Tentatives quiz : {lesson.quiz_attempts}</p>
-            </div>
+            <h3 className="font-display text-lg font-extrabold">Progression</h3>
+            <p className="mt-2 text-sm font-semibold text-ink/70">Étapes {doneSteps.length}/{steps.length}</p>
             <div className="mt-3 h-3 overflow-hidden rounded-full bg-ink/10">
               <div className="h-full rounded-full bg-lock transition-all" style={{ width: `${steps.length ? Math.round((doneSteps.length / steps.length) * 100) : lesson.completed_at ? 100 : 0}%` }} />
             </div>

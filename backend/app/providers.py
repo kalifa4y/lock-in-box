@@ -22,41 +22,100 @@ class ProviderError(RuntimeError):
     pass
 
 
+PRIORITY_ENDPOINTS = [
+    {
+        "id": "failover",
+        "name": "Passerelle OmniRoute ↔ FreeLLMAPI",
+        "base_url": "http://127.0.0.1:4000/v1",
+        "api_key": "gateway",
+        "api_key_env": "",
+        "model": "auto",
+    },
+    {
+        "id": "omniroute",
+        "name": "OmniRoute",
+        "base_url": "http://127.0.0.1:20128/v1",
+        "api_key": "",
+        "api_key_env": "OMNIROUTE_API_KEY",
+        "model": "auto/best-chat",
+    },
+    {
+        "id": "omniroute-vision",
+        "name": "OmniRoute Vision",
+        "base_url": "http://127.0.0.1:20128/v1",
+        "api_key": "",
+        "api_key_env": "OMNIROUTE_API_KEY",
+        "model": "auto/best-vision",
+    },
+    {
+        "id": "freellmapi",
+        "name": "FreeLLMAPI",
+        "base_url": "http://127.0.0.1:31415/v1",
+        "api_key": "",
+        "api_key_env": "FREELLMAPI_API_KEY",
+        "model": "auto",
+    },
+    {
+        "id": "byok",
+        "name": "BYOK personnalisé",
+        "base_url": "https://api.openai.com/v1",
+        "api_key": "",
+        "api_key_env": "",
+        "model": "gpt-4o-mini",
+    },
+]
+
+REMOVED_ENDPOINT_IDS = {"local", "gateway"}
+DEFAULT_ROLES = {
+    "structuring": "failover",
+    "synthesis": "failover",
+    "tutor": "failover",
+    "vision": "omniroute-vision",
+}
+
+
 def default_config() -> dict:
-    local_base = os.environ.get("LOCKINBOX_LOCAL_LLM_URL", "http://127.0.0.1:8090/v1")
-    local_model = os.environ.get("LOCKINBOX_LOCAL_LLM_MODEL", "qwen3.5-9b")
     return {
-        "endpoints": [
-            {
-                "id": "local",
-                "name": "Local (llama.cpp)",
-                "base_url": local_base,
-                "api_key": "",
-                "model": local_model,
-            },
-            {
-                "id": "gateway",
-                "name": "Passerelle locale (OmniRoute / FreeLLMAPI)",
-                "base_url": os.environ.get("LOCKINBOX_GATEWAY_URL", "http://127.0.0.1:4000/v1"),
-                "api_key": "",
-                "model": "",
-            },
-            {
-                "id": "byok",
-                "name": "BYOK personnalisé",
-                "base_url": "https://api.openai.com/v1",
-                "api_key": "",
-                "model": "gpt-4o-mini",
-            },
-        ],
-        "roles": {role: "local" for role in ROLES},
+        "endpoints": [dict(ep) for ep in PRIORITY_ENDPOINTS],
+        "roles": dict(DEFAULT_ROLES),
     }
+
+
+def _normalize_config(cfg: dict) -> tuple[dict, bool]:
+    """Ensure priority gateways exist, drop legacy Local Studio presets."""
+    changed = False
+    endpoints = [ep for ep in cfg.get("endpoints", []) if ep.get("id") not in REMOVED_ENDPOINT_IDS]
+    if len(endpoints) != len(cfg.get("endpoints", [])):
+        changed = True
+    by_id = {ep.get("id"): ep for ep in endpoints}
+    ordered = []
+    for prio in PRIORITY_ENDPOINTS:
+        existing = by_id.pop(prio["id"], None)
+        if existing is None:
+            ordered.append(dict(prio))
+            changed = True
+        else:
+            merged = {**prio, **existing}
+            merged.setdefault("api_key_env", prio["api_key_env"])
+            ordered.append(merged)
+    ordered.extend(by_id.values())
+    roles = dict(cfg.get("roles") or {})
+    valid_ids = {ep["id"] for ep in ordered}
+    for role, fallback in DEFAULT_ROLES.items():
+        if roles.get(role) in REMOVED_ENDPOINT_IDS or roles.get(role) not in valid_ids:
+            roles[role] = fallback
+            changed = True
+    return {"endpoints": ordered, "roles": roles}, changed
 
 
 def get_config() -> dict:
     cfg = store.get_setting("provider_config")
     if not isinstance(cfg, dict) or "endpoints" not in cfg:
         cfg = default_config()
+        store.set_setting("provider_config", cfg)
+        return cfg
+    cfg, changed = _normalize_config(cfg)
+    if changed:
         store.set_setting("provider_config", cfg)
     return cfg
 
@@ -67,7 +126,10 @@ def mask_config(cfg: dict) -> dict:
         key = ep.get("api_key") or ""
         masked = dict(ep)
         masked["api_key"] = ""
-        masked["api_key_hint"] = ("••••" + key[-4:]) if len(key) >= 4 else ""
+        if ep.get("api_key_env"):
+            masked["api_key_hint"] = f"env:{ep['api_key_env']}"
+        else:
+            masked["api_key_hint"] = ("••••" + key[-4:]) if len(key) >= 4 else ""
         out["endpoints"].append(masked)
     return out
 
@@ -86,10 +148,11 @@ def save_config(incoming: dict) -> dict:
                 "name": ep.get("name") or "Endpoint",
                 "base_url": (ep.get("base_url") or "").rstrip("/"),
                 "api_key": key,
+                "api_key_env": ep.get("api_key_env") or old.get("api_key_env", ""),
                 "model": ep.get("model") or "",
             }
         )
-    roles = {r: incoming.get("roles", {}).get(r, "local") for r in ROLES}
+    roles = {r: incoming.get("roles", {}).get(r, DEFAULT_ROLES[r]) for r in ROLES}
     cfg = {"endpoints": endpoints, "roles": roles}
     store.set_setting("provider_config", cfg)
     return mask_config(cfg)
@@ -97,7 +160,7 @@ def save_config(incoming: dict) -> dict:
 
 def resolve(role: str) -> dict:
     cfg = get_config()
-    wanted = cfg.get("roles", {}).get(role, "local")
+    wanted = cfg.get("roles", {}).get(role, DEFAULT_ROLES.get(role, "failover"))
     for ep in cfg.get("endpoints", []):
         if ep["id"] == wanted:
             return ep
@@ -106,10 +169,18 @@ def resolve(role: str) -> dict:
     raise ProviderError(f"Aucun fournisseur configuré pour le rôle « {role} ».")
 
 
+def _effective_key(ep: dict) -> str:
+    if ep.get("api_key"):
+        return ep["api_key"]
+    env_name = ep.get("api_key_env") or ""
+    return os.environ.get(env_name, "") if env_name else ""
+
+
 def _headers(ep: dict) -> dict:
     headers = {"Content-Type": "application/json"}
-    if ep.get("api_key"):
-        headers["Authorization"] = f"Bearer {ep['api_key']}"
+    key = _effective_key(ep)
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
     return headers
 
 

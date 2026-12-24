@@ -555,62 +555,52 @@ def test_provider(body: ProviderTest):
     return providers.test_endpoint(ep)
 
 
-def _gguf_candidates() -> list[dict]:
-    roots = []
-    env_root = os.environ.get("LOCKINBOX_GGUF_ROOT") or os.environ.get("GGUF_ROOT")
-    if env_root:
-        roots.append(Path(env_root))
-    roots += [Path.home() / "local-ai" / "models", Path.home() / ".lmstudio" / "models"]
-    found = []
-    seen = set()
-    for root in roots:
-        if not root.exists():
+def _provider_statuses() -> list[dict]:
+    import time
+
+    import httpx
+
+    out = []
+    for ep in providers.get_config().get("endpoints", []):
+        base = (ep.get("base_url") or "").rstrip("/")
+        entry = {"id": ep["id"], "ok": False, "latency_ms": 0, "models": [ep.get("model")] if ep.get("model") else []}
+        if not base:
+            out.append(entry)
             continue
-        for path in sorted(root.rglob("*.gguf")):
-            if str(path) in seen:
-                continue
-            seen.add(str(path))
-            found.append({"name": path.name, "path": str(path), "size_gb": round(path.stat().st_size / 1e9, 2)})
-    return found
+        start = time.time()
+        try:
+            resp = httpx.get(base + "/models", headers=providers._headers(ep), timeout=4)
+            entry["latency_ms"] = int((time.time() - start) * 1000)
+            if resp.status_code < 400:
+                entry["ok"] = True
+                ids = [m.get("id", "") for m in resp.json().get("data", []) if m.get("id")]
+                curated = [i for i in ids if i.startswith("auto") or i in ("fusion",)]
+                if ep.get("model") and ep["model"] not in curated:
+                    curated.insert(0, ep["model"])
+                entry["models"] = curated[:25] or ids[:10]
+            else:
+                entry["message"] = f"HTTP {resp.status_code}"
+        except Exception:
+            entry["latency_ms"] = int((time.time() - start) * 1000)
+            entry["message"] = "injoignable"
+        out.append(entry)
+    return out
 
 
 @app.get("/api/models/status")
 def models_status():
-    gguf = _gguf_candidates()
-    llama_exe = None
-    for cand in (os.environ.get("LLAMA_DIR"), str(Path.home() / "llama.cpp")):
-        if cand and (Path(cand) / "llama-server.exe").exists():
-            llama_exe = str(Path(cand) / "llama-server.exe")
-            break
     hf_hub = Path.home() / ".cache" / "huggingface" / "hub"
-    hf_models = sorted(p.name for p in hf_hub.glob("models--*")) if hf_hub.exists() else []
     whisper_cache = Path.home() / ".cache" / "whisper"
-    whisper_files = sorted(p.name for p in whisper_cache.glob("*.pt")) if whisper_cache.exists() else []
-    local_ep = providers.resolve("structuring") if providers.get_config().get("endpoints") else {}
-    local_health = None
-    base = (local_ep.get("base_url") or "").removesuffix("/v1")
-    if base:
-        try:
-            import httpx
-
-            resp = httpx.get(base + "/health", timeout=2)
-            local_health = "ok" if resp.status_code < 400 else f"HTTP {resp.status_code}"
-        except Exception:
-            local_health = "injoignable"
+    model_cached = bool(
+        (hf_hub.exists() and any(p.name.startswith("models--Systran--faster-whisper") for p in hf_hub.glob("models--*")))
+        or (whisper_cache.exists() and any(whisper_cache.glob("*.pt")))
+    )
     return {
-        "llm": {
-            "gguf_models": gguf,
-            "llama_server_exe": llama_exe,
-            "local_endpoint": local_ep.get("base_url"),
-            "local_health": local_health,
-        },
+        "providers": _provider_statuses(),
         "transcription": {
-            "faster_whisper_installed": importlib.util.find_spec("faster_whisper") is not None,
-            "openai_whisper_installed": importlib.util.find_spec("whisper") is not None,
-            "yt_dlp_installed": importlib.util.find_spec("yt_dlp") is not None,
-            "ffmpeg": shutil.which("ffmpeg"),
-            "hf_cache_models": hf_models,
-            "whisper_cache_files": whisper_files,
+            "ready": importlib.util.find_spec("faster_whisper") is not None or importlib.util.find_spec("whisper") is not None,
+            "tools_ok": bool(shutil.which("ffmpeg")) and importlib.util.find_spec("yt_dlp") is not None,
+            "model_cached": model_cached,
             "configured_model": os.environ.get("LOCKINBOX_WHISPER_MODEL", "large-v3-turbo"),
         },
         "whisper_download": _whisper_download_state,

@@ -118,7 +118,6 @@ export function PomodoroTimer({ courseId, lessonId }: { courseId?: string; lesso
         <Mascot size={52} mood={running ? "focus" : "happy"} />
         <div>
           <p className="font-display text-lg font-extrabold leading-tight">Session focus</p>
-          <p className="text-sm text-ink/60">Lock-in : une chose à la fois.</p>
         </div>
       </div>
       <div className="mt-4 flex items-center justify-center gap-2">
@@ -141,9 +140,9 @@ export function PomodoroTimer({ courseId, lessonId }: { courseId?: string; lesso
       </div>
       {finished ? (
         <div className="mt-4 space-y-2">
-          <p className="rounded-2xl bg-cream p-3 text-center font-display font-bold">Session terminée. Belle régularité — enregistre-la pour garder ta trace.</p>
+          <p className="rounded-2xl bg-cream p-3 text-center font-display font-bold">Session terminée.</p>
           <button className="btn-green w-full" onClick={() => record(true)}>
-            <Icon name="check" /> Enregistrer la session
+            <Icon name="check" /> Enregistrer
           </button>
           <button className="btn-white w-full" onClick={() => reset(preset)}>Recommencer</button>
         </div>
