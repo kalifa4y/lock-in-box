@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { api } from "./api";
 
 export function Icon({ name, size = 20 }: { name: string; size?: number }) {
@@ -6,7 +6,7 @@ export function Icon({ name, size = 20 }: { name: string; size?: number }) {
     play: <path d="M6 4.5v15l13-7.5-13-7.5z" fill="currentColor" stroke="none" />,
     check: <path d="M4 12.5 9.5 18 20 6" />,
     clock: (<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3.5 2" /></>),
-    gear: (<><circle cx="12" cy="12" r="3.2" /><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1" /></>),
+    gear: (<><path d="M21 4h-7" /><path d="M10 4H3" /><path d="M21 12h-9" /><path d="M8 12H3" /><path d="M21 20h-5" /><path d="M12 20H3" /><path d="M14 2v4" /><path d="M8 10v4" /><path d="M16 18v4" /></>),
     chat: <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />,
     back: <path d="m15 18-6-6 6-6" />,
     next: <path d="m9 18 6-6-6-6" />,
@@ -105,6 +105,118 @@ export function SafeMarkdown({ text, className = "" }: { text: string; className
   flushAll(lines.length);
 
   return <div className={`space-y-3 ${className}`}>{blocks}</div>;
+}
+
+export interface SelectOption {
+  value: string;
+  label: string;
+}
+
+/** Modern custom dropdown — the native <select> popup cannot be themed. */
+export function Select({ id, value, onChange, options, ariaLabel, className = "", disabled = false }: {
+  id?: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: SelectOption[];
+  ariaLabel?: string;
+  className?: string;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const selectedIndex = Math.max(0, options.findIndex((o) => o.value === value));
+  const selected = options[selectedIndex];
+
+  useEffect(() => {
+    if (!open) return;
+    setActive(selectedIndex);
+    const onDoc = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [open, selectedIndex]);
+
+  const choose = (idx: number) => {
+    const opt = options[idx];
+    if (opt) onChange(opt.value);
+    setOpen(false);
+    buttonRef.current?.focus();
+  };
+
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (disabled) return;
+    if (!open) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        setOpen(true);
+      }
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setOpen(false);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActive((a) => Math.min(options.length - 1, a + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive((a) => Math.max(0, a - 1));
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      choose(active);
+    } else if (e.key === "Tab") {
+      setOpen(false);
+    }
+  };
+
+  return (
+    <div ref={rootRef} className={`relative ${className}`}>
+      <button
+        ref={buttonRef}
+        id={id}
+        type="button"
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        onClick={() => {
+          if (!disabled) setOpen((o) => !o);
+        }}
+        onKeyDown={onKeyDown}
+        className="field flex w-full items-center justify-between gap-2 text-left disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <span className="truncate">{selected?.label ?? value}</span>
+        <span className={`shrink-0 text-ink/60 transition-transform ${open ? "rotate-180" : ""}`}>
+          <Icon name="chevronDown" size={18} />
+        </span>
+      </button>
+      {open && options.length > 0 && (
+        <ul role="listbox" aria-labelledby={id} className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 max-h-64 overflow-auto rounded-xl border-2 border-ink/15 bg-cream p-1.5 shadow-card">
+          {options.map((opt, i) => (
+            <li key={opt.value} role="option" aria-selected={opt.value === value}>
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseEnter={() => setActive(i)}
+                onClick={() => choose(i)}
+                className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[15px] ${i === active ? "bg-lock/15" : ""} ${opt.value === value ? "font-extrabold text-ink" : "font-semibold text-ink/85"}`}
+              >
+                <span className="truncate">{opt.label}</span>
+                {opt.value === value && (
+                  <span className="shrink-0 text-lock-deep">
+                    <Icon name="check" size={17} />
+                  </span>
+                )}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 export function PomodoroTimer({ courseId, lessonId }: { courseId?: string; lessonId?: string }) {

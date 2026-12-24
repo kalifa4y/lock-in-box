@@ -14,7 +14,7 @@ import {
   type WhisperDownloadState,
   type YoutubePreview,
 } from "./api";
-import { ErrorBanner, friendlyMessage, Icon, SafeMarkdown, Spinner, StatusChip, ToastProvider, useToast } from "./components";
+import { ErrorBanner, friendlyMessage, Icon, SafeMarkdown, Select, Spinner, StatusChip, ToastProvider, useToast } from "./components";
 import LessonView from "./LessonView";
 
 type View =
@@ -64,17 +64,14 @@ function Shell() {
     document.documentElement.dataset.theme === "light" ? "light" : "dark",
   );
 
-  const toggleTheme = () => {
-    setTheme((prev) => {
-      const next = prev === "dark" ? "light" : "dark";
-      document.documentElement.dataset.theme = next;
-      try {
-        window.localStorage.setItem("lockin-theme", next);
-      } catch {
-        /* stockage indisponible : le choix reste pour la session */
-      }
-      return next;
-    });
+  const setThemeMode = (next: "dark" | "light") => {
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    try {
+      window.localStorage.setItem("lockin-theme", next);
+    } catch {
+      /* stockage indisponible : le choix reste pour la session */
+    }
   };
 
   const navigate = useCallback((next: View) => {
@@ -98,9 +95,14 @@ function Shell() {
           <button className="flex min-h-[56px] items-center rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-lock-deep" onClick={() => navigate({ name: "home" })} aria-label="LOCK-IN — accueil">
             <img src="/logo-lockin.svg" alt="" className="logo-svg h-11 w-auto sm:h-14" />
           </button>
-          <button className="btn-ghost ml-1 !px-3" onClick={toggleTheme} aria-label={theme === "dark" ? "Passer en mode clair" : "Passer en mode sombre"} title={theme === "dark" ? "Mode clair" : "Mode sombre"}>
-            <Icon name={theme === "dark" ? "sun" : "moon"} size={20} />
-          </button>
+          <div className="ml-1 flex shrink-0 items-center rounded-full border-2 border-ink/15 bg-cream p-1" role="group" aria-label="Thème d'affichage">
+            <button type="button" onClick={() => setThemeMode("light")} aria-pressed={theme === "light"} className={`flex min-h-[40px] items-center rounded-full px-3 text-sm font-extrabold transition-colors ${theme === "light" ? "bg-ink text-paper" : "text-ink/65 hover:text-ink"}`}>
+              Clair
+            </button>
+            <button type="button" onClick={() => setThemeMode("dark")} aria-pressed={theme === "dark"} className={`flex min-h-[40px] items-center rounded-full px-3 text-sm font-extrabold transition-colors ${theme === "dark" ? "bg-ink text-paper" : "text-ink/65 hover:text-ink"}`}>
+              Sombre
+            </button>
+          </div>
           <nav className="ml-auto flex items-center gap-1.5" aria-label="Navigation principale">
             <button className={view.name === "settings" ? "btn-ghost" : "btn-green !min-h-[44px] !px-4 !py-2 text-sm"} onClick={() => navigate({ name: "home" })}>
               <Icon name="home" size={18} /> <span className="hidden sm:inline">Cours</span>
@@ -280,9 +282,7 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
             </div>
             <div>
               <label className="block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="yt-lang">Langue</label>
-              <select id="yt-lang" className="field mt-1.5" value={language} onChange={(e) => setLanguage(e.target.value)}>
-                {LANGS.map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
-              </select>
+              <Select id="yt-lang" className="mt-1.5" value={language} onChange={(v) => setLanguage(v)} options={LANGS.map((l) => ({ value: l.code, label: l.label }))} ariaLabel="Langue" />
             </div>
           </div>
 
@@ -931,10 +931,7 @@ function SettingsView() {
                     <p className="font-mono text-[12px] text-ink/65">{ep.base_url}</p>
                   </div>
                   <label className="sr-only" htmlFor={`model-${ep.id}`}>Modèle {ep.name}</label>
-                  <select id={`model-${ep.id}`} className="field !w-auto min-w-[180px] flex-1 !py-2" value={ep.model || ""} onChange={(e) => setEndpoint(ep.id, "model", e.target.value)}>
-                    {modelOptions.length === 0 && <option value="">Modèle…</option>}
-                    {modelOptions.map((m) => <option key={m} value={m}>{m}</option>)}
-                  </select>
+                  <Select id={`model-${ep.id}`} className="min-w-[180px] flex-1" value={ep.model || ""} onChange={(v) => setEndpoint(ep.id, "model", v)} options={modelOptions.length ? modelOptions.map((m) => ({ value: m, label: m })) : [{ value: "", label: "Modèle…" }]} ariaLabel={`Modèle ${ep.name}`} />
                   <button className="btn-white !min-h-[44px] !py-2 text-sm" onClick={() => test(ep.id)}>Tester</button>
                   {tests[ep.id] && <p className="w-full text-sm font-bold text-ink/75">{tests[ep.id]}</p>}
                   {!integrated && (
@@ -953,9 +950,7 @@ function SettingsView() {
             {(Object.entries(roleLabels) as Array<[RoleKey, string]>).map(([role, label]) => (
               <div key={role}>
                 <label className="text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor={`role-${role}`}>{label}</label>
-                <select id={`role-${role}`} className="field mt-1 !py-2" value={roles[role] || ""} onChange={(e) => { setMsg(""); setConfig((c) => (c ? { ...c, roles: { ...c.roles, [role]: e.target.value } } : c)); }}>
-                  {endpoints.map((ep) => <option key={ep.id} value={ep.id}>{ep.name}</option>)}
-                </select>
+                <Select id={`role-${role}`} className="mt-1" value={roles[role] || ""} onChange={(v) => { setMsg(""); setConfig((c) => (c ? { ...c, roles: { ...c.roles, [role]: v } } : c)); }} options={endpoints.map((ep) => ({ value: ep.id, label: ep.name }))} ariaLabel={label} />
               </div>
             ))}
           </div>
@@ -979,11 +974,7 @@ function SettingsView() {
         {!tr?.crisper?.available && (
           <>
             <label className="sr-only" htmlFor="whisper-size">Qualité d’écoute</label>
-            <select id="whisper-size" className="field !w-auto !py-2" value={whisperModel} onChange={(e) => setWhisperModel(e.target.value)}>
-              <option value="large-v3-turbo">Élevée (recommandée)</option>
-              <option value="medium">Équilibrée</option>
-              <option value="small">Rapide</option>
-            </select>
+            <Select id="whisper-size" className="w-[220px] max-w-full" value={whisperModel} onChange={(v) => setWhisperModel(v)} options={[{ value: "large-v3-turbo", label: "Élevée (recommandée)" }, { value: "medium", label: "Équilibrée" }, { value: "small", label: "Rapide" }]} ariaLabel="Qualité d'écoute" />
             <button className="btn-green !py-2.5" disabled={dlState?.state === "downloading"} onClick={downloadWhisper}>
               {dlState?.state === "downloading" ? <Spinner size={18} /> : null} {dlState?.state === "downloading" ? "Téléchargement…" : "Télécharger"}
             </button>
