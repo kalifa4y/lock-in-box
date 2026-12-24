@@ -614,7 +614,7 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
           <ol className="mt-2 max-h-56 space-y-1 overflow-auto rounded-2xl bg-ink/[0.04] p-3 font-mono text-[13px]">
             {logs.slice(-50).map((line, i) => (
               <li key={line.id ?? i} className={line.level === "error" ? "font-bold text-berry-dark" : line.level === "warn" ? "text-ink" : "text-ink/80"}>
-                {line.message}
+                {line.level === "error" ? friendlyMessage(line.message) : line.message}
               </li>
             ))}
           </ol>

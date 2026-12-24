@@ -169,12 +169,60 @@ def create_pdf_course(saved_path: Path, original_name: str, target_days: int | N
 
 # ---------------------------------------------------------------- generation
 
+def _repair_json_text(text: str) -> str:
+    """Best-effort repair of a truncated or slightly malformed JSON payload.
+
+    Handles the failures seen from gateway models: output cut off mid-value
+    (unclosed string/brackets), trailing commas, dangling escape at the cut.
+    """
+    s = re.sub(r",\s*([}\]])", r"\1", text.strip())
+    stack: list[str] = []
+    in_str = False
+    esc = False
+    for ch in s:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append(ch)
+        elif ch in "}]" and stack:
+            stack.pop()
+    if esc and s.endswith("\\"):
+        s = s[:-1]
+    if in_str:
+        s += '"'
+    s = re.sub(r",\s*$", "", s)
+    while stack:
+        s += "}" if stack.pop() == "{" else "]"
+    return re.sub(r",\s*([}\]])", r"\1", s)
+
+
 def _extract_json(text: str) -> dict:
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
+    start = text.find("{")
+    if start < 0:
         raise PipelineError("La rédaction n’a pas abouti (réponse du modèle illisible).")
+    end = text.rfind("}")
+    payload = text[start:end + 1] if end > start else text[start:]
+    decoder = json.JSONDecoder(strict=False)
     try:
-        return json.loads(text[start:end + 1])
+        return decoder.decode(payload)
+    except ValueError:
+        pass
+    try:
+        # Model appended commentary after a complete object: keep the object.
+        obj, _ = decoder.raw_decode(payload)
+        if isinstance(obj, dict):
+            return obj
+    except ValueError:
+        pass
+    try:
+        return decoder.decode(_repair_json_text(payload))
     except ValueError as exc:
         raise PipelineError("La rédaction n’a pas abouti (réponse du modèle illisible).") from exc
 
@@ -226,6 +274,16 @@ def generate_lessons(
         except PipelineError as exc:
             last_exc = exc
     if data is None:
+        if len(source_text) > 3000:
+            cut = source_text.rfind("\n", 0, len(source_text) // 2)
+            if cut <= 0:
+                cut = source_text.find("\n", len(source_text) // 2)
+            if 0 < cut < len(source_text):
+                merged: list[dict] = []
+                for half in (source_text[:cut], source_text[cut + 1:]):
+                    merged.extend(generate_lessons(half, language, source_kind, role, chapter_title))
+                if merged:
+                    return merged
         raise PipelineError("La rédaction de cette partie n’a pas abouti. Réessaie en relançant le traitement.") from last_exc
     lessons = data.get("lessons") or []
     if not isinstance(lessons, list) or not lessons:
@@ -233,6 +291,9 @@ def generate_lessons(
     out = []
     for item in lessons:
         if not isinstance(item, dict):
+            continue
+        if not str(item.get("title") or "").strip() and not str(item.get("content") or "").strip():
+            # Salvaged truncation fragment with nothing usable in it.
             continue
         steps = []
         for s in item.get("steps") or []:
