@@ -1,10 +1,12 @@
 """SQLite storage for Lock-in Box (single local user, zero server database)."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
 import uuid
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,13 +36,22 @@ def course_dir(course_id: str) -> Path:
     return path
 
 
-def connect() -> sqlite3.Connection:
+@contextlib.contextmanager
+def connect() -> Iterator[sqlite3.Connection]:
     data_dir().mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path())
+    conn = sqlite3.connect(db_path(), timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 SCHEMA = """
@@ -66,7 +77,7 @@ CREATE TABLE IF NOT EXISTS courses (
 CREATE TABLE IF NOT EXISTS parts (
     id TEXT PRIMARY KEY,
     course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
-    idx INTEGER NOT NULL,
+    idx REAL NOT NULL,
     title TEXT NOT NULL,
     start_sec REAL NOT NULL DEFAULT 0,
     end_sec REAL NOT NULL DEFAULT 0,
@@ -80,7 +91,7 @@ CREATE TABLE IF NOT EXISTS lessons (
     id TEXT PRIMARY KEY,
     course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
     part_id TEXT REFERENCES parts(id) ON DELETE CASCADE,
-    idx INTEGER NOT NULL,
+    idx REAL NOT NULL,
     kind TEXT NOT NULL DEFAULT 'lesson',
     title TEXT NOT NULL,
     objective TEXT,
@@ -195,7 +206,3 @@ def set_setting(key: str, value) -> None:
             "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (key, json.dumps(value, ensure_ascii=False)),
         )
-
-
-def rows_to_dicts(rows) -> list[dict]:
-    return [dict(r) for r in rows]

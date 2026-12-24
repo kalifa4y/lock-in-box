@@ -6,32 +6,81 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import shutil
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Literal
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+import httpx
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import media, pipeline, providers, store
-from .planning import replan_course
+from .planning import read_course_plan, replan_course
+
+ALLOWED_ORIGINS = {
+    "http://127.0.0.1:8765",
+    "http://localhost:8765",
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+}
+MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+MAX_PDF_BYTES = int(os.environ.get("LOCKINBOX_MAX_PDF_MB", "100")) * 1024 * 1024
+CSP_HEADER = (
+    "default-src 'self'; "
+    "img-src 'self' data:; "
+    "media-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
 
 app = FastAPI(title="Lock-in Box", version="0.1.0")
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=sorted(ALLOWED_ORIGINS),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
+
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    if request.method in MUTATING_METHODS:
+        origin = request.headers.get("origin")
+        sec_fetch_site = request.headers.get("sec-fetch-site")
+        if origin and origin not in ALLOWED_ORIGINS:
+            return JSONResponse({"detail": "Origine refusée."}, status_code=403)
+        if not origin and sec_fetch_site == "cross-site":
+            return JSONResponse({"detail": "Requête cross-site refusée."}, status_code=403)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Content-Security-Policy"] = CSP_HEADER
+    return response
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 
+_whisper_lock = threading.Lock()
 _whisper_download_state: dict = {"state": "idle", "model": None, "message": None}
 
 
@@ -67,51 +116,114 @@ def _parse_json(value, default):
         return default
 
 
-def parse_lesson(row: dict) -> dict:
-    out = dict(row)
-    for field, default in (("steps_json", []), ("quiz_json", []), ("glossary_json", []),
-                           ("frames_json", []), ("clips_json", []), ("source_refs_json", [])):
-        out[field[:-5]] = _parse_json(row.get(field), default)
-        out.pop(field, None)
+def parse_lessons(rows: list[dict]) -> list[dict]:
+    if not rows:
+        return []
+    ids = [r["id"] for r in rows]
+    placeholders = ",".join("?" for _ in ids)
     with store.connect() as conn:
-        prog = conn.execute("SELECT step_index, done FROM progress WHERE lesson_id=?", (row["id"],)).fetchall()
-        state = conn.execute("SELECT * FROM lesson_states WHERE lesson_id=?", (row["id"],)).fetchone()
-        plan = conn.execute("SELECT day_number FROM plan_days WHERE lesson_id=?", (row["id"],)).fetchone()
-    out["done_steps"] = sorted(int(r["step_index"]) for r in prog if r["done"])
-    out["completed_at"] = state["completed_at"] if state else None
-    out["quiz_attempts"] = int(state["quiz_attempts"]) if state else 0
-    out["best_score"] = int(state["best_score"]) if state else 0
-    out["day_number"] = int(plan["day_number"]) if plan else None
-    out.pop("context_text", None)
+        prog_rows = conn.execute(
+            f"SELECT lesson_id, step_index, done FROM progress WHERE lesson_id IN ({placeholders})",
+            ids,
+        ).fetchall()
+        state_rows = conn.execute(
+            f"SELECT * FROM lesson_states WHERE lesson_id IN ({placeholders})",
+            ids,
+        ).fetchall()
+        plan_rows = conn.execute(
+            f"SELECT lesson_id, day_number FROM plan_days WHERE lesson_id IN ({placeholders})",
+            ids,
+        ).fetchall()
+    done_map: dict[str, list[int]] = {}
+    for pr in prog_rows:
+        if pr["done"]:
+            done_map.setdefault(pr["lesson_id"], []).append(int(pr["step_index"]))
+    state_map = {sr["lesson_id"]: sr for sr in state_rows}
+    plan_map = {pl["lesson_id"]: int(pl["day_number"]) for pl in plan_rows}
+    parsed: list[dict] = []
+    for row in rows:
+        out = dict(row)
+        for field, default in (("steps_json", []), ("quiz_json", []), ("glossary_json", []),
+                               ("frames_json", []), ("clips_json", []), ("source_refs_json", [])):
+            out[field[:-5]] = _parse_json(row.get(field), default)
+            out.pop(field, None)
+        state = state_map.get(row["id"])
+        out["done_steps"] = sorted(done_map.get(row["id"], []))
+        out["completed_at"] = state["completed_at"] if state else None
+        out["quiz_attempts"] = int(state["quiz_attempts"]) if state else 0
+        out["best_score"] = int(state["best_score"]) if state else 0
+        out["day_number"] = plan_map.get(row["id"])
+        out.pop("context_text", None)
+        parsed.append(out)
+    return parsed
+
+
+def parse_lesson(row: dict) -> dict:
+    return parse_lessons([row])[0]
+
+
+def _course_summaries(rows: list[dict]) -> list[dict]:
+    if not rows:
+        return []
+    ids = [r["id"] for r in rows]
+    placeholders = ",".join("?" for _ in ids)
+    with store.connect() as conn:
+        lesson_stats = {
+            r["course_id"]: (int(r["total"]), int(r["done"]))
+            for r in conn.execute(
+                f"SELECT l.course_id, COUNT(*) AS total, "
+                f"SUM(CASE WHEN ls.completed_at IS NOT NULL THEN 1 ELSE 0 END) AS done "
+                f"FROM lessons l LEFT JOIN lesson_states ls ON ls.lesson_id = l.id "
+                f"WHERE l.course_id IN ({placeholders}) GROUP BY l.course_id",
+                ids,
+            ).fetchall()
+        }
+        part_stats = {
+            r["course_id"]: (int(r["total"]), int(r["ready"]))
+            for r in conn.execute(
+                f"SELECT course_id, COUNT(*) AS total, "
+                f"SUM(CASE WHEN status='ready' THEN 1 ELSE 0 END) AS ready "
+                f"FROM parts WHERE course_id IN ({placeholders}) GROUP BY course_id",
+                ids,
+            ).fetchall()
+        }
+    out = []
+    for row in rows:
+        lt, ld = lesson_stats.get(row["id"], (0, 0))
+        pt, pr = part_stats.get(row["id"], (0, 0))
+        out.append({**row, "lessons_total": lt, "lessons_done": ld,
+                    "parts_total": pt, "parts_ready": pr})
     return out
 
 
 def _course_summary(row: dict) -> dict:
-    with store.connect() as conn:
-        total = conn.execute("SELECT COUNT(*) n FROM lessons WHERE course_id=?", (row["id"],)).fetchone()["n"]
-        done = conn.execute(
-            "SELECT COUNT(*) n FROM lesson_states WHERE completed_at IS NOT NULL AND lesson_id IN "
-            "(SELECT id FROM lessons WHERE course_id=?)", (row["id"],)).fetchone()["n"]
-        parts_total = conn.execute("SELECT COUNT(*) n FROM parts WHERE course_id=?", (row["id"],)).fetchone()["n"]
-        parts_ready = conn.execute(
-            "SELECT COUNT(*) n FROM parts WHERE course_id=? AND status='ready'", (row["id"],)).fetchone()["n"]
-    return {**row, "lessons_total": int(total), "lessons_done": int(done),
-            "parts_total": int(parts_total), "parts_ready": int(parts_ready)}
+    return _course_summaries([row])[0]
+
+
+def _next_remediation_idx(conn, course_id: str, parent_idx: float) -> float:
+    base = math.floor(float(parent_idx))
+    row = conn.execute(
+        "SELECT MAX(idx) AS mx FROM lessons WHERE course_id=? AND idx >= ? AND idx < ?",
+        (course_id, float(base), float(base + 1)),
+    ).fetchone()
+    current = float(row["mx"]) if row and row["mx"] is not None else float(base)
+    nxt = round(current + 0.01, 2)
+    return nxt if nxt < base + 1 else round(current + 0.001, 3)
 
 
 # ---------------------------------------------------------------- requests
 
 class YouTubeCreate(BaseModel):
-    url: str
-    target_days: int | None = None
-    daily_minutes: int | None = None
-    language: str = "fr"
+    url: str = Field(min_length=1, max_length=2048)
+    target_days: int | None = Field(default=None, ge=1, le=365)
+    daily_minutes: int | None = Field(default=None, ge=10, le=480)
+    language: Literal["fr", "en", "es", "de"] = "fr"
     auto_process: bool = False
 
 
 class PlanUpdate(BaseModel):
-    target_days: int | None = None
-    daily_minutes: int | None = None
+    target_days: int | None = Field(default=None, ge=1, le=365)
+    daily_minutes: int | None = Field(default=None, ge=10, le=480)
 
 
 class StepUpdate(BaseModel):
@@ -119,44 +231,65 @@ class StepUpdate(BaseModel):
 
 
 class QuizAttempt(BaseModel):
-    score_percent: int
+    score_percent: int = Field(ge=0, le=100)
+
+
+class ChatTurn(BaseModel):
+    role: Literal["user", "tutor"]
+    text: str = Field(min_length=1, max_length=4000)
 
 
 class ChatMessage(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=4000)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
 
 
 class Simplify(BaseModel):
-    mode: str = "simple"
+    mode: Literal["simple", "detailed", "example"] = "simple"
 
 
 class RemediationText(BaseModel):
-    title: str
-    content: str
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=40000)
 
 
 class PomodoroIn(BaseModel):
-    course_id: str | None = None
-    lesson_id: str | None = None
-    minutes: int
+    course_id: str | None = Field(default=None, max_length=64)
+    lesson_id: str | None = Field(default=None, max_length=64)
+    minutes: int = Field(ge=1, le=480)
     completed: bool = True
 
 
+class EndpointIn(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(default="Endpoint", max_length=80)
+    base_url: str = Field(default="", max_length=512)
+    api_key: str = Field(default="", max_length=512)
+    model: str = Field(default="", max_length=160)
+
+
+class RolesIn(BaseModel):
+    structuring: str = Field(default="failover", max_length=64)
+    synthesis: str = Field(default="failover", max_length=64)
+    tutor: str = Field(default="failover", max_length=64)
+    vision: str = Field(default="freellmapi", max_length=64)
+
+
 class ProviderConfigIn(BaseModel):
-    endpoints: list[dict]
-    roles: dict
+    endpoints: list[EndpointIn] = Field(min_length=1, max_length=20)
+    roles: RolesIn
 
 
 class ProviderTest(BaseModel):
-    endpoint_id: str
+    endpoint_id: str = Field(min_length=1, max_length=64)
 
 
 class WhisperDownload(BaseModel):
-    model: str = "large-v3-turbo"
+    model: Literal["large-v3-turbo", "medium", "small"] = "large-v3-turbo"
 
 
 class PreviewIn(BaseModel):
-    url: str
+    url: str = Field(min_length=1, max_length=2048)
 
 
 # ---------------------------------------------------------------- courses
@@ -188,7 +321,7 @@ def preview_youtube(body: PreviewIn):
 def list_courses():
     with store.connect() as conn:
         rows = [dict(r) for r in conn.execute("SELECT * FROM courses ORDER BY created_at DESC").fetchall()]
-    return [_course_summary(r) for r in rows]
+    return _course_summaries(rows)
 
 
 @app.post("/api/courses/youtube")
@@ -202,22 +335,45 @@ def create_youtube(body: YouTubeCreate):
     if body.daily_minutes:
         with store.connect() as conn:
             conn.execute("UPDATE courses SET daily_minutes=? WHERE id=?", (body.daily_minutes, course["id"]))
-            conn.commit()
     if body.auto_process:
         pipeline.start_processing(course["id"])
     return _course_summary(_course_row(course["id"]))
 
 
 @app.post("/api/courses/pdf")
-async def create_pdf(file: UploadFile = File(...), target_days: int | None = Form(None), language: str = Form("fr")):
+async def create_pdf(
+    file: UploadFile = File(...),
+    target_days: int | None = Form(None),
+    language: str = Form("fr"),
+):
+    if target_days is not None and not (1 <= target_days <= 365):
+        raise HTTPException(400, "L’objectif doit être compris entre 1 et 365 jours.")
+    if language not in ("fr", "en", "es", "de"):
+        raise HTTPException(400, "Langue non prise en charge.")
     if not (file.filename or "").lower().endswith(".pdf"):
         raise HTTPException(400, "Seuls les fichiers PDF sont acceptés en V1.")
     upload_dir = store.data_dir() / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
     saved = upload_dir / f"{store.new_id()}.pdf"
-    saved.write_bytes(await file.read())
+    total = 0
+    header = b""
     try:
+        with saved.open("wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                if not header:
+                    header = chunk[:5]
+                total += len(chunk)
+                if total > MAX_PDF_BYTES:
+                    raise HTTPException(413, f"PDF trop volumineux (max {MAX_PDF_BYTES // (1024 * 1024)} Mo).")
+                out.write(chunk)
+        if total == 0 or not header.startswith(b"%PDF-"):
+            raise HTTPException(400, "Le fichier envoyé n’est pas un PDF valide.")
         course = pipeline.create_pdf_course(saved, file.filename or "document.pdf", target_days, language)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(400, f"PDF illisible : {exc}") from exc
     finally:
@@ -233,11 +389,11 @@ def get_course(course_id: str):
             "SELECT * FROM parts WHERE course_id=? ORDER BY idx", (course_id,)).fetchall()]
         lessons = [dict(r) for r in conn.execute(
             "SELECT l.*, p.idx AS part_idx FROM lessons l LEFT JOIN parts p ON p.id=l.part_id "
-            "WHERE l.course_id=? ORDER BY l.idx", (course_id,)).fetchall()]
+            "WHERE l.course_id=? ORDER BY COALESCE(p.idx, 0), l.idx, l.created_at, l.id", (course_id,)).fetchall()]
         plan_rows = conn.execute(
             "SELECT pd.lesson_id, pd.day_number FROM plan_days pd JOIN lessons l ON l.id=pd.lesson_id "
             "WHERE l.course_id=?", (course_id,)).fetchall()
-    parsed = [parse_lesson(l) for l in lessons]
+    parsed = parse_lessons(lessons)
     return {
         **course,
         "parts": parts,
@@ -250,9 +406,9 @@ def get_course(course_id: str):
 @app.delete("/api/courses/{course_id}")
 def delete_course(course_id: str):
     _course_row(course_id)
+    pipeline.cancel_processing(course_id)
     with store.connect() as conn:
         conn.execute("DELETE FROM courses WHERE id=?", (course_id,))
-        conn.commit()
     cdir = store.data_dir() / "courses" / course_id
     if cdir.exists():
         shutil.rmtree(cdir, ignore_errors=True)
@@ -266,20 +422,32 @@ def process_course(course_id: str):
     if course["status"] == "processing":
         if pipeline.is_active(course_id):
             raise HTTPException(409, "Traitement déjà en cours.")
-        # Stale state left by a stopped server: reset and restart cleanly.
         store.reset_stale_processing(course_id)
         restarted = True
-    pipeline.start_processing(course_id)
+    if not pipeline.start_processing(course_id):
+        raise HTTPException(409, "Traitement déjà en cours.")
     return {"ok": True, "restarted": restarted}
+
+
+@app.post("/api/courses/{course_id}/cancel")
+def cancel_course(course_id: str):
+    _course_row(course_id)
+    cancelled = pipeline.cancel_processing(course_id)
+    if not cancelled:
+        store.reset_stale_processing(course_id)
+    return {"ok": True, "cancelled": cancelled}
 
 
 @app.get("/api/courses/{course_id}/assets/{name}")
 def course_asset(course_id: str, name: str):
     _course_row(course_id)
     safe = Path(name).name
-    base = store.course_dir(course_id)
-    for candidate in base.rglob(safe):
-        if candidate.is_file():
+    if not safe or safe != name or safe in (".", ".."):
+        raise HTTPException(400, "Nom de fichier invalide.")
+    base = (store.data_dir() / "courses" / course_id).resolve()
+    for folder in (base / "assets" / "frames", base / "assets" / "clips", base / "assets"):
+        candidate = (folder / safe).resolve()
+        if candidate.is_relative_to(base) and candidate.is_file():
             return FileResponse(candidate)
     raise HTTPException(404, "Asset introuvable.")
 
@@ -313,28 +481,29 @@ def _plan_payload(course_id: str, plan: dict) -> dict:
 @app.get("/api/courses/{course_id}/plan")
 def get_plan(course_id: str):
     _course_row(course_id)
-    plan = replan_course(course_id)
+    plan = read_course_plan(course_id)
     return _plan_payload(course_id, plan)
 
 
 @app.get("/api/courses/{course_id}/today")
 def today(course_id: str):
     _course_row(course_id)
-    plan = replan_course(course_id)
+    plan = read_course_plan(course_id)
     with store.connect() as conn:
-        rows = conn.execute(
-            "SELECT l.* FROM lessons l JOIN plan_days pd ON pd.lesson_id=l.id "
-            "WHERE l.course_id=? ORDER BY pd.day_number, l.idx", (course_id,)).fetchall()
+        rows = [dict(r) for r in conn.execute(
+            "SELECT l.* FROM lessons l LEFT JOIN parts p ON p.id=l.part_id "
+            "WHERE l.course_id=? ORDER BY COALESCE(p.idx, 0), l.idx, l.created_at, l.id",
+            (course_id,),
+        ).fetchall()]
         states = {r["lesson_id"]: dict(r) for r in conn.execute(
             "SELECT * FROM lesson_states WHERE lesson_id IN (SELECT id FROM lessons WHERE course_id=?)",
-            (course_id,)).fetchall()}
-    lessons = [dict(r) for r in rows]
+            (course_id,),
+        ).fetchall()}
+    parsed_all = parse_lessons(rows)
     day_map: dict[int, list[dict]] = {}
-    for lesson in lessons:
-        with store.connect() as conn:
-            day_row = conn.execute("SELECT day_number FROM plan_days WHERE lesson_id=?", (lesson["id"],)).fetchone()
-        day = int(day_row["day_number"]) if day_row else 1
-        parsed = parse_lesson(lesson)
+    for parsed in parsed_all:
+        day = int(plan["days"].get(parsed["id"], parsed.get("day_number") or 1))
+        parsed["day_number"] = day
         day_map.setdefault(day, []).append(parsed)
     current = None
     for day in sorted(day_map):
@@ -433,12 +602,16 @@ def lesson_chat(lesson_id: str, body: ChatMessage):
         "dans le contexte, dis-le honnêtement et oriente vers le passage horodaté concerné. "
         "Termes techniques : garde l’anglais. Ne montre jamais ton raisonnement interne."
     )
+    messages = [{"role": "system", "content": system}]
+    for turn in body.history[-8:]:
+        messages.append({
+            "role": "assistant" if turn.role == "tutor" else "user",
+            "content": turn.text,
+        })
     user = f"Contexte :\n{_lesson_context(lesson)}\n\nDescriptions d’images :\n{frame_notes}\n\nQuestion de l’apprenant : {body.message}"
+    messages.append({"role": "user", "content": user})
     try:
-        answer = providers.chat_role("tutor", [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ], max_tokens=6000, temperature=0.4)
+        answer = providers.chat_role("tutor", messages, max_tokens=6000, temperature=0.4)
     except providers.ProviderError as exc:
         raise HTTPException(502, str(exc)) from exc
     return {"answer": answer}
@@ -466,11 +639,14 @@ def lesson_simplify(lesson_id: str, body: Simplify):
 @app.post("/api/lessons/{lesson_id}/remediate")
 def lesson_remediate(lesson_id: str):
     lesson = _lesson_row(lesson_id)
+    course = _course_row(lesson["course_id"])
     try:
         lessons = pipeline.generate_lessons(
             "OBJECTIF SPÉCIAL : leçon de remédiation très simple pour un apprenant qui vient d’échouer le quiz. "
             "Reprends uniquement les points essentiels ci-dessous, au pas à pas, avec un exemple guidé.\n\n" + _lesson_context(lesson),
-            "fr", "tutor",
+            course["language"],
+            course["kind"],
+            role="tutor",
         )
     except Exception as exc:
         raise HTTPException(502, str(exc)) from exc
@@ -478,7 +654,7 @@ def lesson_remediate(lesson_id: str):
         raise HTTPException(502, "Le modèle n’a produit aucune remédiation.")
     item = lessons[0]
     with store.connect() as conn:
-        idx = float(lesson["idx"]) + 0.5
+        idx = _next_remediation_idx(conn, lesson["course_id"], lesson["idx"])
         new_id = store.new_id()
         conn.execute(
             "INSERT INTO lessons(id,course_id,part_id,idx,kind,title,objective,content,steps_json,quiz_json,"
@@ -491,7 +667,6 @@ def lesson_remediate(lesson_id: str):
              _lesson_context(lesson), json.dumps(item["source_refs"], ensure_ascii=False),
              15, store.now_iso()),
         )
-        conn.commit()
     replan_course(lesson["course_id"])
     return parse_lesson(_lesson_row(new_id))
 
@@ -500,7 +675,7 @@ def lesson_remediate(lesson_id: str):
 def lesson_remediate_text(lesson_id: str, body: RemediationText):
     lesson = _lesson_row(lesson_id)
     with store.connect() as conn:
-        idx = float(lesson["idx"]) + 0.5
+        idx = _next_remediation_idx(conn, lesson["course_id"], lesson["idx"])
         new_id = store.new_id()
         conn.execute(
             "INSERT INTO lessons(id,course_id,part_id,idx,kind,title,objective,content,steps_json,quiz_json,"
@@ -511,7 +686,6 @@ def lesson_remediate_text(lesson_id: str, body: RemediationText):
              lesson.get("frames_json") or "[]", lesson.get("clips_json") or "[]",
              _lesson_context(lesson), "[]", 15, store.now_iso()),
         )
-        conn.commit()
     replan_course(lesson["course_id"])
     return parse_lesson(_lesson_row(new_id))
 
@@ -549,7 +723,10 @@ def get_providers():
 
 @app.put("/api/settings/providers")
 def put_providers(body: ProviderConfigIn):
-    return providers.save_config(body.model_dump())
+    try:
+        return providers.save_config(body.model_dump())
+    except providers.ProviderError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/settings/providers/test")
@@ -561,41 +738,43 @@ def test_provider(body: ProviderTest):
     return providers.test_endpoint(ep)
 
 
+def _probe_provider(ep: dict) -> dict:
+    base = (ep.get("base_url") or "").rstrip("/")
+    entry = {"id": ep["id"], "ok": False, "latency_ms": 0, "models": [ep.get("model")] if ep.get("model") else []}
+    if not base:
+        return entry
+    start = time.time()
+    try:
+        resp = httpx.get(base + "/models", headers=providers._headers(ep), timeout=4)
+        entry["latency_ms"] = int((time.time() - start) * 1000)
+        if resp.status_code < 400:
+            entry["ok"] = True
+            ids = [m.get("id", "") for m in resp.json().get("data", []) if isinstance(m, dict) and m.get("id")]
+            curated = [i for i in ids if i.startswith("auto") or i in ("fusion",)]
+            if ep.get("model") and ep["model"] not in curated:
+                curated.insert(0, ep["model"])
+            entry["models"] = curated[:25] or ids[:10]
+        else:
+            entry["message"] = f"HTTP {resp.status_code}"
+    except Exception:
+        entry["latency_ms"] = int((time.time() - start) * 1000)
+        entry["message"] = "injoignable"
+    return entry
+
+
 def _provider_statuses() -> list[dict]:
-    import time
-
-    import httpx
-
-    out = []
-    for ep in providers.get_config().get("endpoints", []):
-        base = (ep.get("base_url") or "").rstrip("/")
-        entry = {"id": ep["id"], "ok": False, "latency_ms": 0, "models": [ep.get("model")] if ep.get("model") else []}
-        if not base:
-            out.append(entry)
-            continue
-        start = time.time()
-        try:
-            resp = httpx.get(base + "/models", headers=providers._headers(ep), timeout=4)
-            entry["latency_ms"] = int((time.time() - start) * 1000)
-            if resp.status_code < 400:
-                entry["ok"] = True
-                ids = [m.get("id", "") for m in resp.json().get("data", []) if m.get("id")]
-                curated = [i for i in ids if i.startswith("auto") or i in ("fusion",)]
-                if ep.get("model") and ep["model"] not in curated:
-                    curated.insert(0, ep["model"])
-                entry["models"] = curated[:25] or ids[:10]
-            else:
-                entry["message"] = f"HTTP {resp.status_code}"
-        except Exception:
-            entry["latency_ms"] = int((time.time() - start) * 1000)
-            entry["message"] = "injoignable"
-        out.append(entry)
-    return out
+    endpoints = providers.get_config().get("endpoints", [])
+    if not endpoints:
+        return []
+    with ThreadPoolExecutor(max_workers=min(5, len(endpoints))) as pool:
+        return list(pool.map(_probe_provider, endpoints))
 
 
 @app.get("/api/models/status")
 def models_status():
     ws = media.whisper_status()
+    with _whisper_lock:
+        dl = dict(_whisper_download_state)
     return {
         "providers": _provider_statuses(),
         "transcription": {
@@ -606,37 +785,39 @@ def models_status():
             "crisper": ws["crisper"],
             "faster_local": ws["faster_local"],
         },
-        "whisper_download": _whisper_download_state,
+        "whisper_download": dl,
     }
 
 
 def _download_whisper(model: str) -> None:
-    _whisper_download_state.update({"state": "downloading", "model": model, "message": "Téléchargement du modèle Whisper…"})
+    with _whisper_lock:
+        _whisper_download_state.update({"state": "downloading", "model": model, "message": "Téléchargement du modèle audio…"})
     try:
-        try:
-            from faster_whisper import WhisperModel
+        from faster_whisper import WhisperModel
 
-            WhisperModel(model, device="cpu", compute_type="int8")
-        except Exception:
-            import whisper
-
-            whisper.load_model(model if model != "large-v3-turbo" else "turbo")
-        _whisper_download_state.update({"state": "ready", "message": "Modèle Whisper téléchargé et prêt."})
+        WhisperModel(model, device="cpu", compute_type="int8")
+        with _whisper_lock:
+            _whisper_download_state.update({"state": "ready", "message": "Modèle audio téléchargé et prêt."})
     except Exception as exc:
-        _whisper_download_state.update({"state": "failed", "message": f"Échec du téléchargement : {exc}"})
+        with _whisper_lock:
+            _whisper_download_state.update({"state": "failed", "message": f"Échec du téléchargement : {exc}"})
 
 
 @app.post("/api/models/whisper/download")
 def whisper_download(body: WhisperDownload):
-    if _whisper_download_state.get("state") == "downloading":
-        raise HTTPException(409, "Un téléchargement est déjà en cours.")
+    with _whisper_lock:
+        if _whisper_download_state.get("state") == "downloading":
+            raise HTTPException(409, "Un téléchargement est déjà en cours.")
+        _whisper_download_state.update({"state": "downloading", "model": body.model, "message": "Démarrage du téléchargement…"})
+        snapshot = dict(_whisper_download_state)
     threading.Thread(target=_download_whisper, args=(body.model,), daemon=True).start()
-    return {"ok": True, "state": "downloading", "model": body.model}
+    return {"ok": True, **snapshot}
 
 
 @app.get("/api/models/whisper/download/status")
 def whisper_download_status():
-    return _whisper_download_state
+    with _whisper_lock:
+        return dict(_whisper_download_state)
 
 
 # ---------------------------------------------------------------- frontend

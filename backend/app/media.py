@@ -7,18 +7,44 @@ import json
 import os
 import re
 import subprocess
+import threading
 import unicodedata
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 
 PART_SECONDS = 90 * 60
 FULL_WHISPER_MAX_SECONDS = 2 * 60 * 60
 DIVERGENCE_THRESHOLD = 0.72
+MAX_CAPTION_BYTES = 25 * 1024 * 1024
+ALLOWED_YOUTUBE_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+}
 
 
 class MediaError(RuntimeError):
     pass
+
+
+class CancelledError(RuntimeError):
+    pass
+
+
+def validate_youtube_url(url: str) -> str:
+    """Allow only http(s) URLs targeting YouTube hosts."""
+    clean = (url or "").strip()
+    if not clean or len(clean) > 2048:
+        raise MediaError("Lien YouTube invalide.")
+    parsed = urlparse(clean)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in ("http", "https") or host not in ALLOWED_YOUTUBE_HOSTS:
+        raise MediaError("Seuls les liens YouTube (youtube.com ou youtu.be) sont acceptés.")
+    return clean
 
 
 # ---------------------------------------------------------------- YouTube
@@ -75,9 +101,10 @@ def _ydl(opts_extra: dict | None = None):
 
 
 def video_info(url: str) -> dict:
+    clean = validate_youtube_url(url)
     try:
         with _ydl() as ydl:
-            return ydl.extract_info(url, download=False, process=False)
+            return ydl.extract_info(clean, download=False, process=False)
     except Exception as exc:  # yt-dlp raises many types
         raise MediaError(f"Impossible de lire cette vidéo YouTube : {exc}") from exc
 
@@ -159,16 +186,30 @@ def download_captions(url: str, info: dict, dest_vtt: Path) -> dict | None:
     if not fmt or not fmt.get("url"):
         return {"language": lang, "automatic": is_auto, "path": None}
     with httpx.Client(timeout=60, follow_redirects=True) as client:
-        resp = client.get(fmt["url"])
-        resp.raise_for_status()
-    dest_vtt.write_text(resp.text, encoding="utf-8")
+        with client.stream("GET", fmt["url"]) as resp:
+            resp.raise_for_status()
+            ctype = (resp.headers.get("content-type") or "").lower()
+            if ctype and not any(t in ctype for t in ("text/vtt", "text/plain", "octet-stream")):
+                raise MediaError(f"Format de sous-titres inattendu ({ctype}).")
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in resp.iter_bytes():
+                total += len(chunk)
+                if total > MAX_CAPTION_BYTES:
+                    raise MediaError("Fichier de sous-titres trop volumineux.")
+                chunks.append(chunk)
+    text = b"".join(chunks).decode("utf-8", errors="replace")
+    if not text.lstrip().startswith("WEBVTT"):
+        raise MediaError("Contenu de sous-titres invalide.")
+    dest_vtt.write_text(text, encoding="utf-8")
     return {"language": lang, "automatic": is_auto, "path": str(dest_vtt)}
 
 
 def download_audio(url: str, dest_dir: Path, log_cb=None) -> Path:
+    clean = validate_youtube_url(url)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    existing = sorted(dest_dir.glob("audio_src.*"))
-    if existing and existing[0].suffix != ".part":
+    existing = [p for p in sorted(dest_dir.glob("audio_src.*")) if not str(p).endswith(".part")]
+    if existing:
         return existing[0]
 
     def hook(d):
@@ -188,7 +229,7 @@ def download_audio(url: str, dest_dir: Path, log_cb=None) -> Path:
     }
     try:
         with _ydl(opts) as ydl:
-            ydl.download([url])
+            ydl.download([clean])
     except Exception as exc:
         raise MediaError(f"Téléchargement audio impossible : {exc}") from exc
     files = [p for p in sorted(dest_dir.glob("audio_src.*")) if not str(p).endswith(".part")]
@@ -197,15 +238,15 @@ def download_audio(url: str, dest_dir: Path, log_cb=None) -> Path:
     return files[0]
 
 
-def best_video_stream_url(url: str) -> str | None:
+def best_video_stream_url(url: str, info: dict | None = None) -> str | None:
     """Best <=720p video stream URL for ffmpeg grabs.
 
     HLS (m3u8_native) playlists are preferred: ffmpeg can seek them
     efficiently and they proved more reliable than signed https URLs,
     which intermittently return 403.
     """
-    info = video_info(url)
-    fmts = info.get("formats") or []
+    data = info if info is not None else video_info(url)
+    fmts = data.get("formats") or []
     cands = [
         f for f in fmts
         if f.get("vcodec") not in (None, "none") and f.get("height") and int(f["height"]) <= 720 and f.get("url")
@@ -222,17 +263,21 @@ def best_video_stream_url(url: str) -> str | None:
 
 # ---------------------------------------------------------------- captions
 
-_TS_RE = re.compile(r"(\d{2}):(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(\d{2}):(\d{2}):(\d{2})\.(\d{3})")
+_TS_RE = re.compile(r"(?:(\d+):)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(?:(\d+):)?(\d{2}):(\d{2})\.(\d{3})")
 
 
 def _ts_to_sec(h, m, s, ms) -> float:
-    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+    return int(h or 0) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
 
 
 def parse_vtt(text: str) -> list[dict]:
     segments: list[dict] = []
     prev_lines: list[str] = []
-    for block in re.split(r"\n\s*\n", text):
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    for block in re.split(r"\n\s*\n", normalized):
+        stripped = block.strip()
+        if not stripped or stripped.startswith("NOTE"):
+            continue
         match = _TS_RE.search(block)
         if not match:
             continue
@@ -269,34 +314,60 @@ def text_similarity(a: str, b: str) -> float:
 
 # ---------------------------------------------------------------- ffmpeg
 
-def _run(cmd: list[str]) -> None:
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+def _ffmpeg_timeout() -> float:
+    try:
+        return float(os.environ.get("LOCKINBOX_FFMPEG_TIMEOUT", "180"))
+    except ValueError:
+        return 180.0
+
+
+def _run(cmd: list[str], timeout: float | None = None) -> None:
+    effective = timeout if timeout is not None else _ffmpeg_timeout()
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=effective,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise MediaError(f"ffmpeg a dépassé le délai ({int(effective)} s).") from exc
     if proc.returncode != 0:
         raise MediaError(f"ffmpeg a échoué : {(proc.stderr or '')[-500:]}")
 
 
 def slice_audio(src: Path, start: float, end: float, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    _run(["ffmpeg", "-y", "-v", "error", "-ss", str(start), "-to", str(end), "-i", str(src),
-          "-vn", "-ac", "1", "-ar", "16000", str(dest)])
+    try:
+        _run(["ffmpeg", "-y", "-v", "error", "-ss", str(start), "-to", str(end), "-i", str(src),
+              "-vn", "-ac", "1", "-ar", "16000", str(dest)])
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
     return dest
 
 
 def ffprobe_duration(path: Path) -> float:
-    proc = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-        capture_output=True, text=True,
-    )
     try:
+        proc = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        )
         return float((proc.stdout or "0").strip())
-    except ValueError:
+    except (ValueError, subprocess.TimeoutExpired):
         return 0.0
 
 
 def extract_frame(src: Path | str, at_sec: float, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    _run(["ffmpeg", "-y", "-v", "error", "-ss", str(at_sec), "-i", str(src),
-          "-frames:v", "1", "-vf", "scale=min(1280\\,iw):-1", "-q:v", "3", str(dest)])
+    try:
+        _run(["ffmpeg", "-y", "-v", "error", "-ss", str(at_sec), "-i", str(src),
+              "-frames:v", "1", "-vf", "scale=min(1280\\,iw):-1", "-q:v", "3", str(dest)])
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
     return dest
 
 
@@ -307,9 +378,13 @@ def extract_clip(src: Path | str, start: float, dur: float, dest: Path, audio_sr
     if audio_src is not None and Path(audio_src).exists():
         inputs += ["-ss", str(start), "-i", str(audio_src)]
         maps = ["-map", "0:v:0", "-map", "1:a:0"]
-    _run(["ffmpeg", "-y", "-v", "error", *inputs, *maps, "-t", str(dur),
-          "-vf", "scale=min(854\\,iw):-1", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
-          "-c:a", "aac", str(dest)])
+    try:
+        _run(["ffmpeg", "-y", "-v", "error", *inputs, *maps, "-t", str(dur),
+              "-vf", "scale=min(854\\,iw):-1", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+              "-c:a", "aac", str(dest)])
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
     return dest
 
 
@@ -384,9 +459,9 @@ _crisper_cache: dict = {"probed": False, "value": None}
 
 
 def _crisper_setup() -> dict | None:
-    """Detect the already-installed CrisperWhisper setup (Oshun TextCut Studio).
+    """Detect the already-installed CrisperWhisper setup.
 
-    Uses its venv python (torch CUDA) and the HuggingFace cache weights.
+    Prefers LOCKINBOX_TEXTCUT_PYTHON; otherwise scans the local scratch venv.
     Returns None when not present. Never downloads anything.
     """
     if _crisper_cache["probed"]:
@@ -397,14 +472,23 @@ def _crisper_setup() -> dict | None:
     model_id = os.environ.get("LOCKINBOX_CRISPER_MODEL_ID", "nyralabs/CrisperWhisper2.0_turbo")
     org, repo = model_id.split("/", 1) if "/" in model_id else ("nyralabs", model_id)
     snapshots = sorted((hub / f"models--{org}--{repo}").glob("snapshots/*/model.safetensors")) if hub.exists() else []
-    model_path = next((p for p in snapshots if p.stat().st_size > 100_000_000), None)
+    model_path = None
+    for p in snapshots:
+        try:
+            if p.stat().st_size > 100_000_000:
+                model_path = p
+                break
+        except OSError:
+            continue
     pythons: list[Path] = []
     env_py = os.environ.get("LOCKINBOX_TEXTCUT_PYTHON")
     if env_py:
         pythons.append(Path(env_py))
-    scratch = Path.home() / ".gemini" / "antigravity" / "scratch"
-    if scratch.exists():
-        pythons += sorted(scratch.glob("*/backend/.venv/Scripts/python.exe"))
+    else:
+        # Legacy local fallback when LOCKINBOX_TEXTCUT_PYTHON is not set.
+        scratch = Path.home() / ".gemini" / "antigravity" / "scratch"
+        if scratch.exists():
+            pythons += sorted(scratch.glob("*/backend/.venv/Scripts/python.exe"))
     python_exe = next((p for p in pythons if p.exists()), None)
     worker = Path(__file__).resolve().parents[2] / "scripts" / "crisper_worker.py"
     if python_exe is not None and model_path is not None and worker.exists():
@@ -455,6 +539,17 @@ def whisper_status() -> dict:
     }
 
 
+def _normalize_whisper_lang(language: str | None) -> str | None:
+    if not language:
+        return None
+    base = language.strip().lower()
+    if base.endswith("-orig"):
+        base = base[:-5]
+    if base == "auto" or not base:
+        return None
+    return base.split("-", 1)[0]
+
+
 def _transcribe_crisper(wav_path: Path, language: str | None) -> list[dict]:
     setup = _crisper_setup()
     if setup is None:
@@ -464,9 +559,10 @@ def _transcribe_crisper(wav_path: Path, language: str | None) -> list[dict]:
         timeout = float(os.environ.get("LOCKINBOX_WHISPER_TIMEOUT", "1800"))
     except ValueError:
         timeout = 1800.0
+    lang = _normalize_whisper_lang(language) or "auto"
     proc = subprocess.run(
-        [setup["python"], setup["worker"], str(wav_path), setup["model_id"], language or "auto"],
-        capture_output=True, text=True, timeout=timeout, env=env,
+        [setup["python"], setup["worker"], str(wav_path), setup["model_id"], lang],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env,
     )
     if proc.returncode != 0:
         raise MediaError(f"worker CrisperWhisper en échec : {(proc.stderr or '')[-400:]}")
@@ -478,6 +574,86 @@ def _transcribe_crisper(wav_path: Path, language: str | None) -> list[dict]:
         {"start": float(s["start"]), "end": float(s["end"]), "text": str(s["text"]).strip()}
         for s in data if str(s.get("text", "")).strip()
     ]
+
+
+class _CrisperBatchSession:
+    """Keep one CrisperWhisper worker alive across multiple audio slices."""
+
+    def __init__(self, language: str | None = None) -> None:
+        self.language = _normalize_whisper_lang(language) or "auto"
+        self.proc: subprocess.Popen[str] | None = None
+
+    def __enter__(self) -> "_CrisperBatchSession | None":
+        setup = _crisper_setup()
+        if setup is None:
+            return None
+        env = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+        try:
+            self.proc = subprocess.Popen(
+                [setup["python"], setup["worker"], "--batch", setup["model_id"], self.language],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                bufsize=1,
+            )
+            assert self.proc.stdout is not None
+            ready_line = self.proc.stdout.readline()
+            if not ready_line:
+                err = (self.proc.stderr.read() if self.proc.stderr else "")[-400:]
+                self.close()
+                raise MediaError(f"worker batch CrisperWhisper arrêté au démarrage : {err}")
+            payload = json.loads(ready_line)
+            if not payload.get("ready"):
+                self.close()
+                raise MediaError("worker batch CrisperWhisper non prêt.")
+            return self
+        except Exception:
+            self.close()
+            raise
+
+    def transcribe(self, wav_path: Path, language: str | None = None) -> list[dict]:
+        if self.proc is None or self.proc.stdin is None or self.proc.stdout is None:
+            raise MediaError("worker batch CrisperWhisper fermé")
+        req = {"wav": str(wav_path), "language": _normalize_whisper_lang(language) or self.language}
+        self.proc.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
+        self.proc.stdin.flush()
+        line = self.proc.stdout.readline()
+        if not line:
+            err = (self.proc.stderr.read() if self.proc.stderr else "")[-400:]
+            raise MediaError(f"worker batch CrisperWhisper interrompu : {err}")
+        data = json.loads(line)
+        if not data.get("ok"):
+            raise MediaError(f"worker batch CrisperWhisper : {data.get('error', 'erreur inconnue')}")
+        words = data.get("words") or []
+        return [
+            {"start": float(s["start"]), "end": float(s["end"]), "text": str(s["text"]).strip()}
+            for s in words if str(s.get("text", "")).strip()
+        ]
+
+    def close(self) -> None:
+        proc = self.proc
+        self.proc = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+                proc.stdin.flush()
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
 
 
 def transcribe_slice(wav_path: Path, language: str | None = None) -> list[dict]:
@@ -543,22 +719,26 @@ def adaptive_transcript(
     caption_segments: list[dict],
     work_dir: Path,
     log_cb=None,
+    total_duration: float | None = None,
+    language: str | None = None,
+    checkpoint_path: Path | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[list[dict], dict]:
     """Cross-check captions with Whisper.
 
-    Short parts (<=2 h): Whisper over the whole part.
-    Long parts: Whisper on 60 s samples every 15 min + caption gaps.
-    Per 30 s window, divergent windows fall back to Whisper text.
+    Short courses (<=2 h total) or parts without captions: Whisper over the whole part.
+    Long courses (>2 h total) with captions: 60 s samples every 15 min + caption gaps.
+    Loads CrisperWhisper once per part via batch worker, and checkpoints each slice.
     """
     def say(msg: str) -> None:
         if log_cb:
             log_cb(msg)
 
+    norm_lang = _normalize_whisper_lang(language)
     duration = max(0.0, part_end - part_start)
+    effective_duration = float(total_duration) if total_duration is not None and total_duration > 0 else duration
     ranges: list[tuple[float, float]] = []
-    if duration <= FULL_WHISPER_MAX_SECONDS:
-        # Split into 10-minute ranges so progress logs keep moving during
-        # long transcriptions instead of silence until the part is done.
+    if not caption_segments or effective_duration <= FULL_WHISPER_MAX_SECONDS:
         t = part_start
         while t < part_end:
             ranges.append((t, min(t + 600, part_end)))
@@ -576,25 +756,91 @@ def adaptive_transcript(
                 ranges.append((covered_end, min(seg["start"], covered_end + 300)))
             covered_end = max(covered_end, seg["end"])
         ranges.sort()
-    say(f"Whisper ({mode}) sur {len(ranges)} plage(s), modèle {_whisper_model_name()}…")
+
+    done_ranges: set[str] = set()
     whisper_segs: list[dict] = []
-    for ri, (r_start, r_end) in enumerate(ranges):
-        if r_end - r_start < 3:
-            continue
-        slice_path = work_dir / f"whisper_{ri}.wav"
+    if checkpoint_path and checkpoint_path.exists():
         try:
-            say(f"Extraction audio plage {ri+1}/{len(ranges)} ({int(r_end - r_start)} s)…")
-            slice_audio(audio_path, r_start, r_end, slice_path)
-            say(f"Transcription plage {ri+1}/{len(ranges)} en cours…")
-            got = transcribe_slice(slice_path)
-            for s in got:
-                whisper_segs.append({"start": s["start"] + r_start, "end": s["end"] + r_start, "text": s["text"]})
-            say(f"Whisper : plage {ri+1}/{len(ranges)} transcrite.")
-        except Exception as exc:
-            say(f"Whisper indisponible sur une plage : {exc}")
-            break
-        finally:
-            slice_path.unlink(missing_ok=True)
+            ckpt = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+            if ckpt.get("mode") == mode and ckpt.get("part_start") == part_start and ckpt.get("part_end") == part_end:
+                done_ranges = set(ckpt.get("done_ranges") or [])
+                whisper_segs = list(ckpt.get("whisper_segs") or [])
+                if done_ranges:
+                    say(f"Reprise Whisper ({mode}) : {len(done_ranges)}/{len(ranges)} plage(s) déjà traitée(s).")
+        except (OSError, ValueError):
+            done_ranges, whisper_segs = set(), []
+
+    def save_checkpoint() -> None:
+        if not checkpoint_path:
+            return
+        tmp = checkpoint_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({
+            "mode": mode,
+            "part_start": part_start,
+            "part_end": part_end,
+            "done_ranges": sorted(done_ranges),
+            "whisper_segs": whisper_segs,
+        }, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(checkpoint_path)
+
+    say(f"Transcription ({mode}) sur {len(ranges)} plage(s)…")
+    batch_session: _CrisperBatchSession | None = None
+    batch_disabled = False
+    consecutive_errors = 0
+    pending = [(ri, rng) for ri, rng in enumerate(ranges) if (rng[1] - rng[0]) >= 3 and f"{rng[0]:.2f}-{rng[1]:.2f}" not in done_ranges]
+
+    try:
+        if pending and _crisper_setup() is not None:
+            if cancel_event and cancel_event.is_set():
+                raise CancelledError("Traitement annulé.")
+            try:
+                candidate = _CrisperBatchSession(language=norm_lang)
+                batch_session = candidate.__enter__()
+            except Exception as exc:
+                say(f"Démarrage groupé de la transcription impossible, repli standard : {exc}")
+                batch_disabled = True
+                batch_session = None
+
+        for ri, (r_start, r_end) in pending:
+            if cancel_event and cancel_event.is_set():
+                raise CancelledError("Traitement annulé.")
+            slice_key = f"{r_start:.2f}-{r_end:.2f}"
+            slice_path = work_dir / f"whisper_{ri}.wav"
+            try:
+                say(f"Extraction audio plage {ri+1}/{len(ranges)} ({int(r_end - r_start)} s)…")
+                slice_audio(audio_path, r_start, r_end, slice_path)
+                say(f"Transcription plage {ri+1}/{len(ranges)} en cours…")
+                if batch_session is not None and not batch_disabled:
+                    try:
+                        got = batch_session.transcribe(slice_path, language=norm_lang)
+                    except Exception as exc:
+                        say(f"Relance ponctuelle après incident de transcription : {exc}")
+                        batch_session.close()
+                        batch_session = None
+                        batch_disabled = True
+                        got = transcribe_slice(slice_path, language=norm_lang)
+                else:
+                    got = transcribe_slice(slice_path, language=norm_lang)
+                for s in got:
+                    whisper_segs.append({"start": s["start"] + r_start, "end": s["end"] + r_start, "text": s["text"]})
+                done_ranges.add(slice_key)
+                consecutive_errors = 0
+                save_checkpoint()
+                say(f"Transcription : plage {ri+1}/{len(ranges)} terminée.")
+            except CancelledError:
+                raise
+            except Exception as exc:
+                consecutive_errors += 1
+                say(f"Vérification audio indisponible sur la plage {ri+1}/{len(ranges)} : {exc}")
+                if consecutive_errors >= 2:
+                    say("Arrêt de la vérification audio pour cette partie après deux échecs consécutifs.")
+                    break
+            finally:
+                slice_path.unlink(missing_ok=True)
+    finally:
+        if batch_session is not None:
+            batch_session.close()
+
     merged: list[dict] = []
     report = {"mode": mode, "windows_total": 0, "windows_verified": 0, "windows_caption": 0,
               "windows_whisper": 0, "windows_divergent": 0}
@@ -619,6 +865,8 @@ def adaptive_transcript(
             merged.append({"start": t, "end": w_end, "text": cap_text, "source": "captions-unverified"})
             report["windows_caption"] += 1
         t = w_end
+    if checkpoint_path and checkpoint_path.exists():
+        checkpoint_path.unlink(missing_ok=True)
     return merged, report
 
 

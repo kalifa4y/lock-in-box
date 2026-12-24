@@ -9,14 +9,14 @@ export default {
         cream: "#fff6e5",
         lock: { DEFAULT: "#41b883", dark: "#2f9e6e", deep: "#1f7a54" },
         sun: "#ffb020",
-        berry: "#ff6b6b",
+        berry: { DEFAULT: "#ff6b6b", dark: "#b82e2e" },
         sky2: "#3ea6ff",
         grape: "#8b5cf6",
         cardboard: "#e8b06f",
       },
       fontFamily: {
-        display: ["Nunito", "ui-rounded", "system-ui", "sans-serif"],
-        body: ["Nunito Sans", "system-ui", "sans-serif"],
+        display: ["Segoe UI Variable Display", "ui-rounded", "Segoe UI", "system-ui", "sans-serif"],
+        body: ["Segoe UI Variable Text", "Segoe UI", "system-ui", "sans-serif"],
       },
       boxShadow: {
         chunky: "0 4px 0 0 rgba(32,36,46,0.16)",

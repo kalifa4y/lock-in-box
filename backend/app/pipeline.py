@@ -7,6 +7,7 @@ error instead of silently producing placeholder content.
 from __future__ import annotations
 
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -19,6 +20,34 @@ class PipelineError(RuntimeError):
 
 
 LANGUAGE_NAMES = {"fr": "français", "en": "anglais", "es": "espagnol", "de": "allemand"}
+
+_active_lock = threading.Lock()
+_active_courses: set[str] = set()
+_cancel_events: dict[str, threading.Event] = {}
+
+
+def is_active(course_id: str) -> bool:
+    with _active_lock:
+        return course_id in _active_courses
+
+
+def cancel_processing(course_id: str) -> bool:
+    """Signal cooperative cancellation to an active course worker."""
+    with _active_lock:
+        ev = _cancel_events.get(course_id)
+        if ev is None:
+            return False
+        ev.set()
+        return True
+
+
+def _check_cancelled(course_id: str, cancel_event: threading.Event | None = None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise media.CancelledError("Traitement annulé.")
+    with store.connect() as conn:
+        exists = conn.execute("SELECT 1 FROM courses WHERE id=?", (course_id,)).fetchone()
+    if exists is None:
+        raise media.CancelledError("Cours supprimé pendant le traitement.")
 
 
 def _course(course_id: str) -> dict:
@@ -98,7 +127,7 @@ def create_pdf_course(saved_path: Path, original_name: str, target_days: int | N
     with store.connect() as conn:
         conn.execute(
             "INSERT INTO courses(id,kind,title,source_file,language,target_days,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
-            (course_id, "pdf", title, str(saved_path), language or "fr", target_days, "created", store.now_iso()),
+            (course_id, "pdf", title, original_name, language or "fr", target_days, "created", store.now_iso()),
         )
         idx = 1
         for start in range(0, len(pages), group):
@@ -132,7 +161,13 @@ def _norm_str_list(value) -> list[str]:
     return [str(value).strip()] if value else []
 
 
-def generate_lessons(source_text: str, language: str, source_kind: str) -> list[dict]:
+def generate_lessons(
+    source_text: str,
+    language: str,
+    source_kind: str,
+    role: str = "structuring",
+    chapter_title: str = "",
+) -> list[dict]:
     lang_name = LANGUAGE_NAMES.get(language, "français")
     refs = "horodatages" if source_kind == "youtube" else "numéros de page"
     system = (
@@ -141,15 +176,17 @@ def generate_lessons(source_text: str, language: str, source_kind: str) -> list[
         "et tu les expliques dans un glossaire. Tu réponds UNIQUEMENT avec du JSON valide, sans markdown, "
         "au format exact : {\"lessons\":[{\"title\":\"\",\"objective\":\"\",\"content\":\"\",\"steps\":"
         "[{\"instruction\":\"\",\"expected\":\"\"}],\"quiz\":[{\"question\":\"\",\"choices\":[\"\",\"\"],"
-        "\"answer_index\":0,\"explanation\":\"\"}],\"glossary\":[{\"term\":\"\",\"meaning\":\"\"}]}]}. "
+        "\"answer_index\":0,\"explanation\":\"\"}],\"glossary\":[{\"term\":\"\",\"meaning\":\"\"}],"
+        "\"source_refs\":[\"\"]}]}. "
         f"Chaque leçon couvre un sujet cohérent du texte source et cite les {refs} concernés dans "
         "\"source_refs\" au format texte (ex. \"12:40\" ou \"p.\u00a012\"). "
         "Les steps décrivent une reproduction guidée : des actions concrètes, dans l'ordre, "
         "avec le résultat attendu. Le quiz vérifie la compréhension du segment, réponses ancrées dans le texte."
     )
+    user = f"Partie du cours : {chapter_title}\n\n{source_text}" if chapter_title else source_text
     raw = providers.chat_role(
-        "structuring",
-        [{"role": "system", "content": system}, {"role": "user", "content": source_text}],
+        role,
+        [{"role": "system", "content": system}, {"role": "user", "content": user}],
         max_tokens=6000,
         temperature=0.3,
     )
@@ -200,7 +237,7 @@ def generate_lessons(source_text: str, language: str, source_kind: str) -> list[
     return out
 
 
-def _chunks(segments: list[dict], max_chars: int = 11000) -> list[tuple[str, list[dict]]]:
+def _chunks(segments: list[dict], max_chars: int = 11000, overlap_chars: int = 500) -> list[tuple[str, list[dict]]]:
     chunks: list[tuple[str, list[dict]]] = []
     buf: list[str] = []
     buf_segs: list[dict] = []
@@ -212,8 +249,20 @@ def _chunks(segments: list[dict], max_chars: int = 11000) -> list[tuple[str, lis
         ref = seg.get("ref") or ""
         line = f"[{ref}] {text}" if ref else text
         if size + len(line) > max_chars and buf:
-            chunks.append(("\n".join(buf), buf_segs))
-            buf, buf_segs, size = [], [], 0
+            chunks.append(("\n".join(buf), list(buf_segs)))
+            # Keep a small trailing overlap so explanations are not cut mid-step.
+            ov_lines: list[str] = []
+            ov_segs: list[dict] = []
+            ov_size = 0
+            for prev_line, prev_seg in zip(reversed(buf), reversed(buf_segs)):
+                if ov_size + len(prev_line) > overlap_chars:
+                    break
+                ov_lines.append(prev_line)
+                ov_segs.append(prev_seg)
+                ov_size += len(prev_line)
+            buf = list(reversed(ov_lines))
+            buf_segs = list(reversed(ov_segs))
+            size = ov_size
         buf.append(line)
         buf_segs.append(seg)
         size += len(line)
@@ -222,13 +271,26 @@ def _chunks(segments: list[dict], max_chars: int = 11000) -> list[tuple[str, lis
     return chunks or [("", [])]
 
 
+def _slice_items(items: list[dict], index: int, total: int) -> list[dict]:
+    """Spread frames/clips evenly across lessons produced from the same chunk."""
+    if not items or total <= 1:
+        return list(items)
+    start = (index * len(items)) // total
+    end = ((index + 1) * len(items)) // total
+    if end <= start:
+        return [items[min(start, len(items) - 1)]]
+    return items[start:end]
+
+
 def _insert_lessons(course_id: str, part_id: str, lessons: list[dict], context: str,
                     frames: list[dict], clips: list[dict], minutes_each: int) -> int:
     count = 0
+    total = len(lessons)
     with store.connect() as conn:
-        for lesson in lessons:
+        for i, lesson in enumerate(lessons):
             idx = _next_lesson_idx(conn, course_id)
-            lesson_in_part = [f for f in frames]
+            lesson_frames = _slice_items(frames, i, total)
+            lesson_clips = _slice_items(clips, i, total)
             conn.execute(
                 "INSERT INTO lessons(id,course_id,part_id,idx,kind,title,objective,content,steps_json,"
                 "quiz_json,glossary_json,frames_json,clips_json,context_text,source_refs_json,minutes,created_at) "
@@ -237,13 +299,12 @@ def _insert_lessons(course_id: str, part_id: str, lessons: list[dict], context: 
                  lesson["content"], json.dumps(lesson["steps"], ensure_ascii=False),
                  json.dumps(lesson["quiz"], ensure_ascii=False),
                  json.dumps(lesson["glossary"], ensure_ascii=False),
-                 json.dumps(lesson_in_part, ensure_ascii=False),
-                 json.dumps(clips, ensure_ascii=False), context,
+                 json.dumps(lesson_frames, ensure_ascii=False),
+                 json.dumps(lesson_clips, ensure_ascii=False), context,
                  json.dumps(lesson["source_refs"], ensure_ascii=False),
                  max(10, minutes_each), store.now_iso()),
             )
             count += 1
-        conn.commit()
     return count
 
 
@@ -252,13 +313,27 @@ def _fmt_ts(sec: float) -> str:
     return f"{sec // 3600}:{(sec % 3600) // 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60}:{sec % 60:02d}"
 
 
-def _describe_frames(frames: list[dict], context_segments: list[dict], course_id, part_id, limit: int = 10) -> list[dict]:
+def _describe_frames(
+    frames: list[dict],
+    context_segments: list[dict],
+    course_id,
+    part_id,
+    limit: int | None = None,
+    cancel_event: threading.Event | None = None,
+) -> list[dict]:
+    if limit is None:
+        try:
+            limit = max(0, int(os.environ.get("LOCKINBOX_VISION_LIMIT", "15")))
+        except ValueError:
+            limit = 15
     try:
         ep = providers.resolve("vision")
     except providers.ProviderError:
         ep = None
     done = 0
+    consecutive_errors = 0
     for frame in frames:
+        _check_cancelled(course_id, cancel_event)
         near = " ".join(
             s["text"] for s in context_segments
             if abs(s.get("start", 0) - frame.get("at_sec", 0)) <= 60
@@ -278,9 +353,12 @@ def _describe_frames(frames: list[dict], context_segments: list[dict], course_id
                     if description:
                         source = "vision"
                         done += 1
+                        consecutive_errors = 0
             except Exception as exc:
+                consecutive_errors += 1
                 _log(course_id, part_id, f"Description visuelle impossible pour une capture : {exc}", "warn")
-                ep = None
+                if consecutive_errors >= 3:
+                    ep = None
         if not description:
             description = f"Capture à {_fmt_ts(frame.get('at_sec', 0))}." + (f" Contexte parlé : {near}" if near else "")
         frame["description"] = description
@@ -290,42 +368,52 @@ def _describe_frames(frames: list[dict], context_segments: list[dict], course_id
 
 # ---------------------------------------------------------------- YouTube
 
-def _process_youtube_part(course: dict, part: dict, cdir: Path) -> None:
+def _process_youtube_part(course: dict, part: dict, cdir: Path, cancel_event: threading.Event | None = None) -> None:
     course_id, part_id = course["id"], part["id"]
     start, end = float(part["start_sec"]), float(part["end_sec"])
+    _check_cancelled(course_id, cancel_event)
     _set_part(part_id, status="processing", error=None)
     _log(course_id, part_id, f"Partie {part['idx']} — « {part['title']} » : récupération des sous-titres…")
-    info_path = cdir / "info.json"
-    info = json.loads(info_path.read_text(encoding="utf-8")) if info_path.exists() else media.video_info(course["source_url"])
-    # Re-fetch full info for caption tracks (info.json is trimmed on purpose).
     full_info = media.video_info(course["source_url"])
+    total_duration = float(full_info.get("duration") or 0) or None
     cap_dest = cdir / f"captions_part{part['idx']}.vtt"
-    cap_meta = media.download_captions(course["source_url"], full_info, cap_dest)
+    cap_meta = None
+    try:
+        cap_meta = media.download_captions(course["source_url"], full_info, cap_dest)
+    except Exception as exc:
+        _log(course_id, part_id, f"Sous-titres indisponibles, transcription audio complète utilisée : {exc}", "warn")
     caption_segments: list[dict] = []
     if cap_meta and cap_meta.get("path"):
         caption_segments = media.parse_vtt(cap_dest.read_text(encoding="utf-8"))
         caption_segments = [s for s in caption_segments if start <= s["start"] < end]
         _log(course_id, part_id, f"Sous-titres {cap_meta['language']} ({'automatiques' if cap_meta['automatic'] else 'du créateur'}) : {len(caption_segments)} segments.")
+    spoken_lang = (cap_meta.get("language") if cap_meta else None) or full_info.get("language")
+    _check_cancelled(course_id, cancel_event)
     audio_path = media.download_audio(
         course["source_url"], cdir / "audio",
         log_cb=lambda m: _log(course_id, part_id, m),
     )
+    _check_cancelled(course_id, cancel_event)
     segments, report = media.adaptive_transcript(
         audio_path, start, end, caption_segments, cdir,
         log_cb=lambda m: _log(course_id, part_id, m),
+        total_duration=total_duration,
+        language=spoken_lang,
+        checkpoint_path=cdir / f"whisper_ckpt_part{part['idx']}.json",
+        cancel_event=cancel_event,
     )
     transcript_path = cdir / f"transcript_part{part['idx']}.json"
     transcript_path.write_text(json.dumps(segments, ensure_ascii=False), encoding="utf-8")
     report_path = cdir / f"report_part{part['idx']}.json"
     report_path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
     _set_part(part_id, transcript_path=str(transcript_path), report_path=str(report_path))
-    _log(course_id, part_id, f"Transcription vérifiée ({report['mode']}) : {report['windows_verified']}/{report['windows_total']} fenêtres contrôlées par Whisper, {report['windows_divergent']} divergence(s) tranchée(s) au profit de Whisper.")
+    _log(course_id, part_id, f"Transcription vérifiée ({report['mode']}) : {report['windows_verified']}/{report['windows_total']} fenêtres contrôlées, {report['windows_divergent']} divergence(s) corrigée(s).")
 
     frames: list[dict] = []
     clips: list[dict] = []
     video_url: str | None = None
     try:
-        video_url = media.best_video_stream_url(course["source_url"])
+        video_url = media.best_video_stream_url(course["source_url"], info=full_info)
     except Exception as exc:
         _log(course_id, part_id, f"Flux vidéo indisponible, captures/clips ignorés : {exc}", "warn")
     if video_url:
@@ -337,6 +425,7 @@ def _process_youtube_part(course: dict, part: dict, cdir: Path) -> None:
             times.append(t)
             t += 240
         for n, at in enumerate(times):
+            _check_cancelled(course_id, cancel_event)
             dest = frame_dir / f"p{part['idx']}_f{n}.jpg"
             try:
                 media.extract_frame(video_url, at, dest)
@@ -344,8 +433,9 @@ def _process_youtube_part(course: dict, part: dict, cdir: Path) -> None:
                                "url": f"/api/courses/{course_id}/assets/{dest.name}"})
             except Exception as exc:
                 _log(course_id, part_id, f"Capture @{_fmt_ts(at)} impossible : {exc}", "warn")
-        frames = _describe_frames(frames, segments, course_id, part_id)
+        frames = _describe_frames(frames, segments, course_id, part_id, cancel_event=cancel_event)
         for n, at in enumerate(media.find_cue_moments(segments, start, end)):
+            _check_cancelled(course_id, cancel_event)
             dest = clip_dir / f"p{part['idx']}_c{n}.mp4"
             try:
                 media.extract_clip(video_url, at, 18, dest, audio_src=audio_path)
@@ -354,20 +444,20 @@ def _process_youtube_part(course: dict, part: dict, cdir: Path) -> None:
             except Exception as exc:
                 _log(course_id, part_id, f"Clip @{_fmt_ts(at)} impossible : {exc}", "warn")
 
-    ref_segments = []
-    for s in segments:
-        ref_segments.append({"text": s["text"], "ref": _fmt_ts(s["start"]), "start": s["start"]})
+    ref_segments = [{"text": s["text"], "ref": _fmt_ts(s["start"]), "start": s["start"]} for s in segments]
     total_lessons = 0
     with store.connect() as conn:
-        existing = conn.execute("SELECT COUNT(*) AS n FROM lessons WHERE part_id=?", (part_id,)).fetchone()["n"]
-    if existing:
-        with store.connect() as conn:
-            conn.execute("DELETE FROM lessons WHERE part_id=?", (part_id,))
-            conn.commit()
+        conn.execute("DELETE FROM lessons WHERE part_id=?", (part_id,))
     for chunk_text, chunk_segs in _chunks(ref_segments):
+        _check_cancelled(course_id, cancel_event)
         if not chunk_text.strip():
             continue
-        lessons = generate_lessons(chunk_text, course["language"], "youtube")
+        lessons = generate_lessons(
+            chunk_text,
+            course["language"],
+            "youtube",
+            chapter_title=str(part["title"]),
+        )
         span_minutes = max(10, int((chunk_segs[-1]["start"] - chunk_segs[0]["start"]) / 60)) if len(chunk_segs) > 1 else 25
         minutes_each = max(10, span_minutes // max(1, len(lessons)))
         part_frames = [f for f in frames if not chunk_segs or chunk_segs[0]["start"] - 30 <= f["at_sec"] <= (chunk_segs[-1]["start"] + 60 if chunk_segs else end)]
@@ -380,9 +470,10 @@ def _process_youtube_part(course: dict, part: dict, cdir: Path) -> None:
     _log(course_id, part_id, f"Partie {part['idx']} prête : {total_lessons} leçon(s).")
 
 
-def _process_pdf_part(course: dict, part: dict, cdir: Path, pages: list[dict]) -> None:
+def _process_pdf_part(course: dict, part: dict, cdir: Path, pages: list[dict], cancel_event: threading.Event | None = None) -> None:
     course_id, part_id = course["id"], part["id"]
     start_page, end_page = int(part["start_sec"]), int(part["end_sec"])
+    _check_cancelled(course_id, cancel_event)
     _set_part(part_id, status="processing", error=None)
     part_pages = [p for p in pages if start_page <= p["page"] <= end_page and p["text"].strip()]
     if not part_pages:
@@ -398,47 +489,51 @@ def _process_pdf_part(course: dict, part: dict, cdir: Path, pages: list[dict]) -
     if frames:
         page_text = {p["page"]: p["text"][:300] for p in part_pages}
         ctx_segs = [{"start": f["at_sec"], "text": page_text.get(f.get("page"), "")} for f in frames]
-        frames = _describe_frames(frames, ctx_segs, course_id, part_id)
+        frames = _describe_frames(frames, ctx_segs, course_id, part_id, cancel_event=cancel_event)
     with store.connect() as conn:
-        existing = conn.execute("SELECT COUNT(*) AS n FROM lessons WHERE part_id=?", (part_id,)).fetchone()["n"]
-    if existing:
-        with store.connect() as conn:
-            conn.execute("DELETE FROM lessons WHERE part_id=?", (part_id,))
-            conn.commit()
+        conn.execute("DELETE FROM lessons WHERE part_id=?", (part_id,))
     total = 0
     for chunk_text, chunk_segs in _chunks(segments):
-        lessons = generate_lessons(chunk_text, course["language"], "pdf")
+        _check_cancelled(course_id, cancel_event)
+        lessons = generate_lessons(
+            chunk_text,
+            course["language"],
+            "pdf",
+            chapter_title=str(part["title"]),
+        )
         words = len(chunk_text.split())
         minutes_each = max(10, int(words / 130) // max(1, len(lessons)))
-        total += _insert_lessons(course_id, part_id, lessons, chunk_text, frames, [], minutes_each)
+        p_min = chunk_segs[0]["start"] if chunk_segs else start_page
+        p_max = chunk_segs[-1]["start"] if chunk_segs else end_page
+        chunk_frames = [f for f in frames if p_min <= float(f.get("page", 0)) <= p_max]
+        total += _insert_lessons(course_id, part_id, lessons, chunk_text, chunk_frames, [], minutes_each)
     if total == 0:
         raise PipelineError("Aucune leçon produite pour cette partie du PDF.")
     _set_part(part_id, status="ready", error=None)
     _log(course_id, part_id, f"Partie PDF prête : {total} leçon(s).")
 
 
-import threading as _threading
-
-_active_lock = _threading.Lock()
-_active_courses: set[str] = set()
-
-
-def is_active(course_id: str) -> bool:
-    with _active_lock:
-        return course_id in _active_courses
-
-
-def process_course(course_id: str) -> None:
-    with _active_lock:
-        _active_courses.add(course_id)
+def _run_course(course_id: str, cancel_event: threading.Event) -> None:
     try:
-        _process_course_inner(course_id)
+        _process_course_inner(course_id, cancel_event)
     finally:
         with _active_lock:
             _active_courses.discard(course_id)
+            _cancel_events.pop(course_id, None)
 
 
-def _process_course_inner(course_id: str) -> None:
+def process_course(course_id: str) -> None:
+    """Run a course worker synchronously (single-flight per course)."""
+    cancel_event = threading.Event()
+    with _active_lock:
+        if course_id in _active_courses:
+            return
+        _active_courses.add(course_id)
+        _cancel_events[course_id] = cancel_event
+    _run_course(course_id, cancel_event)
+
+
+def _process_course_inner(course_id: str, cancel_event: threading.Event) -> None:
     course = _course(course_id)
     cdir = store.course_dir(course_id)
     _set_course(course_id, status="processing", error=None)
@@ -452,25 +547,29 @@ def _process_course_inner(course_id: str) -> None:
             pages = json.loads((cdir / "pages.json").read_text(encoding="utf-8"))
         ready = 0
         for part in parts:
+            _check_cancelled(course_id, cancel_event)
             if part["status"] == "ready":
                 ready += 1
                 continue
             try:
                 if course["kind"] == "youtube":
-                    _process_youtube_part(course, part, cdir)
+                    _process_youtube_part(course, part, cdir, cancel_event=cancel_event)
                 else:
-                    _process_pdf_part(course, part, cdir, pages)
+                    _process_pdf_part(course, part, cdir, pages, cancel_event=cancel_event)
                 ready += 1
+            except media.CancelledError:
+                _set_part(part["id"], status="pending", error=None)
+                raise
             except Exception as exc:
                 _set_part(part["id"], status="failed", error=str(exc)[:1000])
                 _log(course_id, part["id"], f"Échec : {exc}", "error")
         if ready == 0:
             raise PipelineError("Aucune partie n’a pu être traitée. Vérifie les réglages fournisseurs/modèles, puis relance.")
-        # Optional synthesis pass over the generated lesson titles.
+        _check_cancelled(course_id, cancel_event)
         try:
             with store.connect() as conn:
                 titles = [r["title"] for r in conn.execute(
-                    "SELECT title FROM lessons WHERE course_id=? ORDER BY idx", (course_id,)).fetchall()]
+                    "SELECT title FROM lessons WHERE course_id=? ORDER BY idx, created_at, id", (course_id,)).fetchall()]
             outline = providers.chat_role(
                 "synthesis",
                 [{"role": "system", "content": "Tu résumes le plan d’un cours en français simple : prérequis, progression, projet final. 15 lignes max."},
@@ -484,11 +583,38 @@ def _process_course_inner(course_id: str) -> None:
         replan_course(course_id)
         _set_course(course_id, status="ready" if ready == len(parts) else "partial")
         _log(course_id, None, f"Traitement terminé : {ready}/{len(parts)} partie(s) prête(s).")
+    except media.CancelledError as exc:
+        with store.connect() as conn:
+            exists = conn.execute("SELECT 1 FROM courses WHERE id=?", (course_id,)).fetchone()
+            ready_n = conn.execute("SELECT COUNT(*) n FROM parts WHERE course_id=? AND status='ready'", (course_id,)).fetchone()["n"] if exists else 0
+        if exists:
+            replan_course(course_id)
+            _set_course(course_id, status="partial" if ready_n else "created", error=None)
+            _log(course_id, None, str(exc), "warn")
     except Exception as exc:
-        _set_course(course_id, status="failed", error=str(exc)[:1000])
-        _log(course_id, None, f"Échec du traitement : {exc}", "error")
+        with store.connect() as conn:
+            exists = conn.execute("SELECT 1 FROM courses WHERE id=?", (course_id,)).fetchone()
+        if exists:
+            _set_course(course_id, status="failed", error=str(exc)[:1000])
+            _log(course_id, None, f"Échec du traitement : {exc}", "error")
 
 
-def start_processing(course_id: str) -> None:
-    thread = threading.Thread(target=process_course, args=(course_id,), daemon=True, name=f"lockinbox-{course_id}")
-    thread.start()
+def start_processing(course_id: str) -> bool:
+    """Register and start a background worker; False if one already runs."""
+    cancel_event = threading.Event()
+    with _active_lock:
+        if course_id in _active_courses:
+            return False
+        _active_courses.add(course_id)
+        _cancel_events[course_id] = cancel_event
+    thread = threading.Thread(
+        target=_run_course, args=(course_id, cancel_event), daemon=True, name=f"lockinbox-{course_id}"
+    )
+    try:
+        thread.start()
+    except Exception:
+        with _active_lock:
+            _active_courses.discard(course_id)
+            _cancel_events.pop(course_id, None)
+        raise
+    return True

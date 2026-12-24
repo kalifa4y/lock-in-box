@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, fmtDuration } from "./api";
+import {
+  api,
+  fmtDuration,
+  isValidYoutubeUrl,
+  type Course,
+  type CourseDetail,
+  type Lesson,
+  type ModelsStatus,
+  type ProviderConfig,
+  type ProviderEndpoint,
+  type RoleKey,
+  type TodayPayload,
+  type WhisperDownloadState,
+  type YoutubePreview,
+} from "./api";
 import { ErrorBanner, Icon, Mascot, Spinner, StatusChip, ToastProvider, useToast } from "./components";
 import LessonView from "./LessonView";
 
@@ -18,6 +32,24 @@ const LANGS = [
 
 const INTEGRATED = new Set(["failover", "omniroute", "omniroute-vision", "freellmapi"]);
 
+function parseHash(): View {
+  const hash = window.location.hash.replace(/^#\/?/, "");
+  if (!hash) return { name: "home" };
+  if (hash === "settings") return { name: "settings" };
+  const lessonMatch = hash.match(/^courses\/([\w-]+)\/lessons\/([\w-]+)$/);
+  if (lessonMatch) return { name: "lesson", courseId: lessonMatch[1], lessonId: lessonMatch[2] };
+  const courseMatch = hash.match(/^courses\/([\w-]+)$/);
+  if (courseMatch) return { name: "course", id: courseMatch[1] };
+  return { name: "home" };
+}
+
+function viewToHash(view: View): string {
+  if (view.name === "settings") return "#/settings";
+  if (view.name === "course") return `#/courses/${view.id}`;
+  if (view.name === "lesson") return `#/courses/${view.courseId}/lessons/${view.lessonId}`;
+  return "#/";
+}
+
 export default function App() {
   return (
     <ToastProvider>
@@ -27,37 +59,64 @@ export default function App() {
 }
 
 function Shell() {
-  const [view, setView] = useState<View>({ name: "home" });
+  const [view, setView] = useState<View>(() => parseHash());
+
+  const navigate = useCallback((next: View) => {
+    setView(next);
+    const targetHash = viewToHash(next);
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+    }
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => setView(parseHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
   return (
     <div className="min-h-screen">
-      <header className="sticky top-0 z-40 border-b-2 border-ink/10 bg-paper/90 backdrop-blur">
+      <header className="sticky top-0 z-40 border-b-2 border-ink/10 bg-paper/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-3 sm:px-6">
-          <button className="flex items-center gap-2.5" onClick={() => setView({ name: "home" })} aria-label="Lock-in Box — accueil">
+          <button className="flex items-center gap-2.5" onClick={() => navigate({ name: "home" })} aria-label="Lock-in Box — accueil">
             <Mascot size={42} />
             <span className="font-display text-2xl font-black tracking-tight">Lock-in <span className="text-lock-deep">Box</span></span>
           </button>
           <nav className="ml-auto flex items-center gap-1.5" aria-label="Navigation principale">
-            <button className={view.name === "settings" ? "btn-ghost" : "btn-green !min-h-[44px] !px-4 !py-2 text-sm"} onClick={() => setView({ name: "home" })}>
+            <button className={view.name === "settings" ? "btn-ghost" : "btn-green !min-h-[44px] !px-4 !py-2 text-sm"} onClick={() => navigate({ name: "home" })}>
               <Icon name="home" size={18} /> <span className="hidden sm:inline">Cours</span>
             </button>
-            <button className={view.name === "settings" ? "btn-green !min-h-[44px] !px-4 !py-2 text-sm" : "btn-ghost"} onClick={() => setView({ name: "settings" })}>
+            <button className={view.name === "settings" ? "btn-green !min-h-[44px] !px-4 !py-2 text-sm" : "btn-ghost"} onClick={() => navigate({ name: "settings" })}>
               <Icon name="gear" size={18} /> <span className="hidden sm:inline">Réglages</span>
             </button>
           </nav>
         </div>
       </header>
       <main>
-        {view.name === "home" && <HomeView onOpenCourse={(id) => setView({ name: "course", id })} />}
+        {view.name === "home" && <HomeView onOpenCourse={(id) => navigate({ name: "course", id })} />}
         {view.name === "course" && (
-          <CourseView courseId={view.id} onBack={() => setView({ name: "home" })} onOpenLesson={(lessonId, sourceUrl) => setView({ name: "lesson", courseId: view.id, lessonId, sourceUrl })} />
+          <CourseView
+            key={view.id}
+            courseId={view.id}
+            onBack={() => navigate({ name: "home" })}
+            onOpenLesson={(lessonId, sourceUrl) => navigate({ name: "lesson", courseId: view.id, lessonId, sourceUrl })}
+          />
         )}
         {view.name === "lesson" && (
-          <LessonView lessonId={view.lessonId} courseId={view.courseId} sourceUrl={view.sourceUrl} onBack={() => setView({ name: "course", id: view.courseId })} onOpenLesson={(lessonId) => setView({ name: "lesson", courseId: view.courseId, lessonId, sourceUrl: view.sourceUrl })} />
+          <LessonView
+            key={view.lessonId}
+            lessonId={view.lessonId}
+            courseId={view.courseId}
+            sourceUrl={view.sourceUrl}
+            onBack={() => navigate({ name: "course", id: view.courseId })}
+            onOpenLesson={(lessonId) => navigate({ name: "lesson", courseId: view.courseId, lessonId, sourceUrl: view.sourceUrl })}
+          />
         )}
         {view.name === "settings" && <SettingsView />}
       </main>
       <footer className="border-t-2 border-ink/10 py-6">
-        <p className="mx-auto max-w-6xl px-4 text-sm font-semibold text-ink/50 sm:px-6">Lock-in Box · local, sur ton PC.</p>
+        <p className="mx-auto max-w-6xl px-4 text-sm font-semibold text-ink/70 sm:px-6">Lock-in Box · tout reste sur ton ordinateur.</p>
       </footer>
     </div>
   );
@@ -66,49 +125,99 @@ function Shell() {
 /* ------------------------------------------------------------------ Home */
 
 function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
-  const [courses, setCourses] = useState<any[]>([]);
+  const [courses, setCourses] = useState<Course[]>([]);
   const [error, setError] = useState("");
   const [url, setUrl] = useState("");
   const [days, setDays] = useState("30");
   const [language, setLanguage] = useState("fr");
-  const [preview, setPreview] = useState<any>(null);
+  const [preview, setPreview] = useState<YoutubePreview | null>(null);
+  const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [busy, setBusy] = useState("");
-  const fileRef = useRef<HTMLInputElement>(null);
   const toast = useToast();
 
   const load = useCallback(async () => {
-    try { setCourses(await api.listCourses()); } catch (e: any) { setError(e.message); }
+    try {
+      setCourses(await api.listCourses());
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Erreur de chargement.");
+    }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const urlTrimmed = url.trim();
+  const urlValid = urlTrimmed.length > 0 && isValidYoutubeUrl(urlTrimmed);
+
+  const onUrlChange = (value: string) => {
+    setUrl(value);
+    if (preview) setPreview(null);
+    if (error) setError("");
+  };
 
   const doPreview = async () => {
-    setBusy("preview"); setError(""); setPreview(null);
-    try { setPreview(await api.previewYoutube(url.trim())); }
-    catch (e: any) { setError(e.message); toast.error(e.message); }
-    finally { setBusy(""); }
+    if (!urlValid) {
+      setError("Colle un lien YouTube valide (youtube.com ou youtu.be).");
+      return;
+    }
+    setBusy("preview");
+    setError("");
+    setPreview(null);
+    try {
+      setPreview(await api.previewYoutube(urlTrimmed));
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "Erreur.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy("");
+    }
   };
 
   const createFromYoutube = async () => {
-    setBusy("create"); setError("");
+    if (!urlValid) {
+      setError("Colle un lien YouTube valide (youtube.com ou youtu.be).");
+      return;
+    }
+    setBusy("create");
+    setError("");
     try {
-      const course = await api.createYoutube({ url: url.trim(), target_days: days ? Number(days) : null, language, auto_process: true });
+      const course = await api.createYoutube({
+        url: urlTrimmed,
+        target_days: days ? Number(days) : null,
+        language,
+        auto_process: true,
+      });
       toast.success("Cours créé — traitement lancé.");
       onOpenCourse(course.id);
-    } catch (e: any) { setError(e.message); toast.error(e.message); }
-    finally { setBusy(""); }
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "Erreur.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy("");
+    }
   };
 
   const createFromPdf = async () => {
-    const file = fileRef.current?.files?.[0];
-    if (!file) { setError("Choisis un PDF."); return; }
-    setBusy("pdf"); setError("");
+    if (!pdfFile) {
+      setError("Choisis un fichier PDF.");
+      return;
+    }
+    setBusy("pdf");
+    setError("");
     try {
-      const course = await api.createPdf(file, days ? Number(days) : undefined, language);
+      const course = await api.createPdf(pdfFile, days ? Number(days) : undefined, language);
       toast.success("Cours PDF créé.");
       onOpenCourse(course.id);
-    } catch (e: any) { setError(e.message); toast.error(e.message); }
-    finally { setBusy(""); }
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "Erreur.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy("");
+    }
   };
 
   return (
@@ -123,15 +232,26 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
         </div>
 
         <div className="card p-6">
-          <label className="block text-sm font-extrabold uppercase tracking-wide text-ink/60" htmlFor="yt-url">Lien YouTube</label>
-          <input id="yt-url" className="field mt-1.5" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://www.youtube.com/watch?v=…" inputMode="url" />
+          <label className="block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="yt-url">Lien YouTube</label>
+          <input
+            id="yt-url"
+            className="field mt-1.5"
+            value={url}
+            onChange={(e) => onUrlChange(e.target.value)}
+            placeholder="https://www.youtube.com/watch?v=…"
+            inputMode="url"
+            aria-invalid={urlTrimmed.length > 0 && !urlValid}
+          />
+          {urlTrimmed.length > 0 && !urlValid && (
+            <p className="mt-1.5 text-sm font-semibold text-berry-dark">Attendu : un lien youtube.com ou youtu.be.</p>
+          )}
           <div className="mt-4 grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-sm font-extrabold uppercase tracking-wide text-ink/60" htmlFor="yt-days">Jours</label>
+              <label className="block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="yt-days">Jours</label>
               <input id="yt-days" className="field mt-1.5" type="number" min={1} max={365} value={days} onChange={(e) => setDays(e.target.value)} />
             </div>
             <div>
-              <label className="block text-sm font-extrabold uppercase tracking-wide text-ink/60" htmlFor="yt-lang">Langue</label>
+              <label className="block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="yt-lang">Langue</label>
               <select id="yt-lang" className="field mt-1.5" value={language} onChange={(e) => setLanguage(e.target.value)}>
                 {LANGS.map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
               </select>
@@ -141,7 +261,7 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
           {preview && (
             <div className="pop-in mt-4 rounded-2xl bg-cream p-4 text-sm">
               <p className="font-display font-extrabold">{preview.title}</p>
-              <p className="mt-0.5 text-ink/65">
+              <p className="mt-0.5 text-ink/75">
                 {fmtDuration(preview.duration)} · {(preview.parts || []).length} parties
                 {preview.captions ? ` · sous-titres ${preview.captions.language}${preview.captions.automatic ? " (auto)" : ""}` : " · pas de sous-titres"}
               </p>
@@ -149,17 +269,26 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
           )}
 
           <div className="mt-5 flex gap-2.5">
-            <button className="btn-white flex-1" disabled={!url.trim() || busy !== ""} onClick={doPreview}>{busy === "preview" ? <Spinner size={18} /> : null} Vérifier</button>
-            <button className="btn-green flex-[2]" disabled={!url.trim() || busy !== ""} onClick={createFromYoutube}>
+            <button className="btn-white flex-1" disabled={!urlValid || busy !== ""} onClick={doPreview}>
+              {busy === "preview" ? <Spinner size={18} /> : null} Vérifier
+            </button>
+            <button className="btn-green flex-[2]" disabled={!urlValid || busy !== ""} onClick={createFromYoutube}>
               {busy === "create" ? <Spinner size={18} /> : <Icon name="play" size={18} />} {busy === "create" ? "Création…" : "Transformer"}
             </button>
           </div>
 
-          <div className="my-6 flex items-center gap-3 text-xs font-extrabold uppercase tracking-widest text-ink/40">
-            <span className="h-0.5 flex-1 rounded bg-ink/10" /> PDF <span className="h-0.5 flex-1 rounded bg-ink/10" />
+          <div className="my-6 flex items-center gap-3 text-xs font-extrabold uppercase tracking-widest text-ink/65">
+            <span className="h-0.5 flex-1 rounded bg-ink/15" /> PDF <span className="h-0.5 flex-1 rounded bg-ink/15" />
           </div>
-          <input ref={fileRef} type="file" accept="application/pdf" aria-label="Fichier PDF" className="field file:mr-3 file:rounded-lg file:border-0 file:bg-lock file:px-3 file:py-1.5 file:font-display file:font-bold file:text-white" />
-          <button className="btn-sun mt-3 w-full" disabled={busy !== ""} onClick={createFromPdf}>
+          <label className="block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="pdf-file">Document PDF</label>
+          <input
+            id="pdf-file"
+            type="file"
+            accept="application/pdf"
+            onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)}
+            className="field mt-1.5 file:mr-3 file:rounded-lg file:border-0 file:bg-lock-deep file:px-3 file:py-1.5 file:font-display file:font-bold file:text-white"
+          />
+          <button className="btn-sun mt-3 w-full" disabled={!pdfFile || busy !== ""} onClick={createFromPdf}>
             {busy === "pdf" ? <Spinner size={18} /> : <Icon name="upload" size={18} />} {busy === "pdf" ? "Lecture…" : "Transformer le PDF"}
           </button>
         </div>
@@ -173,7 +302,7 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
         {courses.length === 0 ? (
           <div className="card mt-5 p-10 text-center">
             <Mascot size={80} className="mx-auto" />
-            <p className="mt-3 font-semibold text-ink/60">Aucun cours. Colle un lien pour commencer.</p>
+            <p className="mt-3 font-semibold text-ink/70">Aucun cours. Colle un lien pour commencer.</p>
           </div>
         ) : (
           <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -183,12 +312,12 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
                 <article key={course.id} className="card pop-in flex flex-col p-5">
                   <div className="flex items-start justify-between gap-2">
                     <StatusChip status={course.status} />
-                    <span className="rounded-full bg-ink/10 px-2.5 py-1 text-xs font-extrabold uppercase">{course.kind === "pdf" ? "PDF" : "YouTube"}</span>
+                    <span className="rounded-full bg-ink/10 px-2.5 py-1 text-xs font-extrabold uppercase text-ink/80">{course.kind === "pdf" ? "PDF" : "YouTube"}</span>
                   </div>
                   <h3 className="mt-3 line-clamp-2 font-display text-xl font-extrabold leading-snug">{course.title}</h3>
-                  <p className="mt-1 text-sm font-semibold text-ink/55">{course.lessons_done}/{course.lessons_total} leçons · {pct} %</p>
+                  <p className="mt-1 text-sm font-semibold text-ink/70">{course.lessons_done}/{course.lessons_total} leçons · {pct} %</p>
                   <div className="mt-3 h-3.5 overflow-hidden rounded-full bg-ink/10" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Progression du cours">
-                    <div className="h-full rounded-full bg-lock transition-all" style={{ width: `${pct}%` }} />
+                    <div className="h-full rounded-full bg-lock-deep transition-all" style={{ width: `${pct}%` }} />
                   </div>
                   <button className="btn-green mt-5 w-full" onClick={() => onOpenCourse(course.id)}>Ouvrir</button>
                 </article>
@@ -204,28 +333,39 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
 /* ----------------------------------------------------------------- Course */
 
 function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBack: () => void; onOpenLesson: (lessonId: string, sourceUrl?: string | null) => void }) {
-  const [course, setCourse] = useState<any>(null);
-  const [today, setToday] = useState<any>(null);
+  const [course, setCourse] = useState<CourseDetail | null>(null);
+  const [today, setToday] = useState<TodayPayload | null>(null);
   const [error, setError] = useState("");
   const [targetDays, setTargetDays] = useState("");
   const [dailyMinutes, setDailyMinutes] = useState("");
   const [saved, setSaved] = useState(false);
   const [launching, setLaunching] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [saving, setSaving] = useState(false);
-  const toast = useToast();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const syncedRef = useRef(false);
   const prevStatus = useRef<string | null>(null);
+  const toast = useToast();
 
   const load = useCallback(async () => {
     try {
       const [c, t] = await Promise.all([api.getCourse(courseId), api.getToday(courseId).catch(() => null)]);
-      setCourse(c); setToday(t);
-      if (c && !targetDays) setTargetDays(c.target_days ? String(c.target_days) : "");
-      if (c && !dailyMinutes) setDailyMinutes(c.daily_minutes ? String(c.daily_minutes) : "");
-    } catch (e: any) { setError(e.message); }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+      setCourse(c);
+      setToday(t);
+      if (!syncedRef.current) {
+        setTargetDays(c.target_days ? String(c.target_days) : "");
+        setDailyMinutes(c.daily_minutes ? String(c.daily_minutes) : "");
+        syncedRef.current = true;
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Erreur de chargement.");
+    }
   }, [courseId]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+  }, [load]);
+
   useEffect(() => {
     if (course?.status !== "processing") return;
     const t = window.setInterval(load, 4000);
@@ -234,11 +374,11 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
 
   useEffect(() => {
     const prev = prevStatus.current;
-    const cur = course?.status as string | undefined;
+    const cur = course?.status;
     if (prev === "processing" && cur && cur !== "processing") {
       if (cur === "ready") toast.success("Traitement terminé — cours prêt.");
-      else if (cur === "partial") toast.info("Traitement partiel — voir le journal.");
-      else if (cur === "failed") toast.error(course?.error ? `Échec : ${course.error}` : "Le traitement a échoué — voir le journal.");
+      else if (cur === "partial") toast.info("Traitement partiel — voir le journal ci-dessous.");
+      else if (cur === "failed") toast.error(course?.error ? `Échec : ${course.error}` : "Le traitement a échoué — voir le journal ci-dessous.");
     }
     if (cur) prevStatus.current = cur;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -251,39 +391,80 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
       await api.processCourse(courseId);
       toast.info("Traitement lancé — tu peux suivre le journal ci-dessous.");
       await load();
-    } catch (e: any) { setError(e.message); toast.error(e.message); }
-    finally { setLaunching(false); }
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "Erreur.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setLaunching(false);
+    }
+  };
+
+  const cancel = async () => {
+    setError("");
+    setCancelling(true);
+    try {
+      await api.cancelCourse(courseId);
+      toast.info("Arrêt demandé — le traitement s’interrompra après l’étape en cours.");
+      await load();
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "Erreur.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setCancelling(false);
+    }
   };
 
   const savePlan = async () => {
-    setError(""); setSaved(false); setSaving(true);
+    setError("");
+    setSaved(false);
+    setSaving(true);
     try {
-      await api.updatePlan(courseId, { target_days: targetDays ? Number(targetDays) : null, daily_minutes: dailyMinutes ? Number(dailyMinutes) : null });
-      setSaved(true); toast.success("Planning recalculé."); await load();
-    } catch (e: any) { setError(e.message); toast.error(e.message); }
-    finally { setSaving(false); }
+      await api.updatePlan(courseId, {
+        target_days: targetDays ? Number(targetDays) : null,
+        daily_minutes: dailyMinutes ? Number(dailyMinutes) : null,
+      });
+      setSaved(true);
+      toast.success("Planning recalculé.");
+      window.setTimeout(() => setSaved(false), 3000);
+      await load();
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "Erreur.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const remove = async () => {
-    if (!window.confirm("Supprimer ce cours et ses fichiers ? Irréversible.")) return;
-    try { await api.deleteCourse(courseId); toast.info("Cours supprimé."); onBack(); }
-    catch (e: any) { setError(e.message); toast.error(e.message); }
+    try {
+      await api.deleteCourse(courseId);
+      toast.info("Cours supprimé.");
+      onBack();
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "Erreur.";
+      setError(msg);
+      toast.error(msg);
+    }
   };
 
   if (!course) {
     return (
       <div className="mx-auto max-w-3xl px-4 py-16 text-center">
         <ErrorBanner message={error} />
-        {!error && <p className="flex items-center justify-center gap-3 font-display text-xl font-bold text-ink/60"><Spinner size={26} /> Chargement…</p>}
+        {!error && <p className="flex items-center justify-center gap-3 font-display text-xl font-bold text-ink/70"><Spinner size={26} /> Chargement…</p>}
         <button className="btn-white mt-6" onClick={onBack}><Icon name="back" /> Retour</button>
       </div>
     );
   }
 
-  const lessons: any[] = course.lessons || [];
-  const parts: any[] = course.parts || [];
-  const planDays: Record<string, number> = course.plan_days || {};
-  const byDay = new Map<number, any[]>();
+  const lessons: Lesson[] = course.lessons || [];
+  const parts = course.parts || [];
+  const logs = course.logs || [];
+  const planDays = course.plan_days || {};
+  const byDay = new Map<number, Lesson[]>();
   for (const lesson of lessons) {
     const day = planDays[lesson.id] ?? lesson.day_number ?? 1;
     if (!byDay.has(day)) byDay.set(day, []);
@@ -291,6 +472,7 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
   }
   const doneCount = lessons.filter((l) => l.completed_at).length;
   const pct = lessons.length ? Math.round((doneCount / lessons.length) * 100) : 0;
+  const showLogs = logs.length > 0 && (course.status === "processing" || course.status === "partial" || course.status === "failed");
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
@@ -307,46 +489,69 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
           {course.source_url && (
             <a className="mt-1 inline-block font-bold text-lock-deep underline decoration-2 underline-offset-4" href={course.source_url} target="_blank" rel="noreferrer">Vidéo d’origine</a>
           )}
-          {course.error && <p className="mt-3 rounded-2xl bg-berry/10 p-4 font-semibold">{course.error}</p>}
+          {course.error && <p className="mt-3 rounded-2xl bg-berry/15 p-4 font-semibold text-ink">{course.error}</p>}
         </div>
-        <button className="btn-ghost !text-berry" onClick={remove} aria-label="Supprimer le cours"><Icon name="trash" size={18} /></button>
+        <div className="flex items-center gap-2">
+          {confirmDelete ? (
+            <>
+              <button className="btn-white !min-h-[44px] !py-2 text-sm" onClick={() => setConfirmDelete(false)}>Annuler</button>
+              <button className="btn-danger !min-h-[44px] !py-2 text-sm" onClick={remove}>Confirmer</button>
+            </>
+          ) : (
+            <button className="btn-ghost !text-berry-dark" onClick={() => setConfirmDelete(true)} aria-label="Supprimer le cours">
+              <Icon name="trash" size={18} />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="card mt-5 flex flex-wrap items-center gap-4 p-5">
         <div className="min-w-[220px] flex-1">
           <div className="flex justify-between font-display text-sm font-extrabold"><span>{doneCount}/{lessons.length} leçons</span><span>{pct} %</span></div>
           <div className="mt-2 h-4 overflow-hidden rounded-full bg-ink/10" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-            <div className="h-full rounded-full bg-lock transition-all" style={{ width: `${pct}%` }} />
+            <div className="h-full rounded-full bg-lock-deep transition-all" style={{ width: `${pct}%` }} />
           </div>
-          <p className="mt-1.5 text-sm font-semibold text-ink/55">{parts.filter((p) => p.status === "ready").length}/{parts.length} parties prêtes</p>
+          <p className="mt-1.5 text-sm font-semibold text-ink/70">{parts.filter((p) => p.status === "ready").length}/{parts.length} parties prêtes</p>
           {course.status === "processing" && (
             <div className="mt-2 h-2 overflow-hidden rounded-full bg-ink/10" aria-label="Traitement en cours"><div className="h-full w-1/3 animate-pulse rounded-full bg-sun" /></div>
           )}
           {course.status === "processing" && (() => {
-            const logs: any[] = course.logs || [];
             const lastAt = logs.length ? new Date(logs[logs.length - 1].created_at).getTime() : NaN;
             const stale = Number.isFinite(lastAt) && Date.now() - lastAt > 120_000;
             return stale ? (
-              <div className="pop-in mt-3 flex flex-wrap items-center gap-3 rounded-2xl bg-berry/10 p-3">
+              <div className="pop-in mt-3 flex flex-wrap items-center gap-3 rounded-2xl bg-berry/15 p-3">
                 <p className="font-semibold">Aucun progrès depuis 2 minutes — le traitement semble interrompu.</p>
-                <button className="btn-green !min-h-[44px] !py-2" disabled={launching} onClick={launch}>{launching ? <Spinner size={18} /> : null} Relancer le traitement</button>
+                <button className="btn-green !min-h-[44px] !py-2" disabled={launching} onClick={launch}>
+                  {launching ? <Spinner size={18} /> : null} Relancer
+                </button>
               </div>
             ) : null;
           })()}
         </div>
         {course.status !== "processing" ? (
-          <button className="btn-green" disabled={launching} onClick={launch}>{launching ? <Spinner size={18} /> : <Icon name="play" size={18} />} {launching ? "Lancement…" : lessons.length ? "Continuer le traitement" : "Traiter"}</button>
+          <button className="btn-green" disabled={launching} onClick={launch}>
+            {launching ? <Spinner size={18} /> : <Icon name="play" size={18} />} {launching ? "Lancement…" : lessons.length ? "Continuer le traitement" : "Traiter"}
+          </button>
         ) : (
-          <span className="inline-flex items-center gap-2 rounded-2xl bg-sun/25 px-4 py-3 font-display font-extrabold"><Spinner size={20} /> Traitement en cours…</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-2 rounded-2xl bg-sun/30 px-4 py-3 font-display font-extrabold">
+              <Spinner size={20} /> En cours…
+            </span>
+            <button className="btn-white !min-h-[44px]" disabled={cancelling} onClick={cancel}>
+              {cancelling ? <Spinner size={16} /> : <Icon name="stop" size={16} />} Arrêter
+            </button>
+          </div>
         )}
       </div>
 
-      {course.status === "processing" && (
-        <details className="card mt-4 p-4" open>
-          <summary className="cursor-pointer font-display font-extrabold">Journal</summary>
-          <ol className="mt-2 max-h-52 space-y-1 overflow-auto rounded-2xl bg-ink/[0.04] p-3 font-mono text-[13px]">
-            {(course.logs || []).slice(-40).map((line: any, i: number) => (
-              <li key={i} className={line.level === "error" ? "text-berry" : "text-ink/80"}>{line.message}</li>
+      {showLogs && (
+        <details className="card mt-4 p-4" open={course.status === "processing" || course.status === "failed"}>
+          <summary className="cursor-pointer font-display font-extrabold">Journal d’activité</summary>
+          <ol className="mt-2 max-h-56 space-y-1 overflow-auto rounded-2xl bg-ink/[0.04] p-3 font-mono text-[13px]">
+            {logs.slice(-50).map((line, i) => (
+              <li key={line.id ?? i} className={line.level === "error" ? "font-bold text-berry-dark" : line.level === "warn" ? "text-ink" : "text-ink/80"}>
+                {line.message}
+              </li>
             ))}
           </ol>
         </details>
@@ -361,12 +566,12 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
 
       {today && today.lessons && today.lessons.length > 0 && (
         <section className="card pop-in mt-6 border-lock/40 bg-lock/5 p-6" aria-label="Session du jour">
-          <h2 className="font-display text-2xl font-extrabold">Aujourd’hui <span className="text-ink/45">· jour {today.day_number}/{today.days_needed} · ~{today.daily_budget} min</span></h2>
+          <h2 className="font-display text-2xl font-extrabold">Aujourd’hui <span className="text-ink/65">· jour {today.day_number}/{today.days_needed} · ~{today.daily_budget} min</span></h2>
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            {today.lessons.map((lesson: any) => (
-              <button key={lesson.id} onClick={() => onOpenLesson(lesson.id, course.source_url)} className="rounded-2xl border-2 border-ink/10 bg-white p-4 text-left transition-all hover:border-lock" style={{ boxShadow: "0 4px 0 rgba(32,36,46,0.10)" }}>
+            {today.lessons.map((lesson) => (
+              <button key={lesson.id} onClick={() => onOpenLesson(lesson.id, course.source_url)} className="rounded-2xl border-2 border-ink/10 bg-white p-4 text-left transition-all hover:border-lock-deep" style={{ boxShadow: "0 4px 0 rgba(32,36,46,0.10)" }}>
                 <span className="font-display text-lg font-extrabold leading-snug">{lesson.title}</span>
-                <span className="mt-1 block text-sm font-semibold text-ink/55">{lesson.minutes} min{lesson.completed_at ? " · terminée" : ""}</span>
+                <span className="mt-1 block text-sm font-semibold text-ink/70">{lesson.minutes} min{lesson.completed_at ? " · terminée" : ""}</span>
               </button>
             ))}
           </div>
@@ -377,9 +582,9 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
         <div className="space-y-6">
           <section className="card p-5" aria-label="Objectif et planning">
             <h2 className="flex items-center gap-2 font-display text-xl font-extrabold"><Icon name="target" size={20} /> Objectif</h2>
-            <label className="mt-4 block text-sm font-extrabold uppercase tracking-wide text-ink/60" htmlFor="plan-days">En jours</label>
+            <label className="mt-4 block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="plan-days">En jours</label>
             <input id="plan-days" className="field mt-1.5" type="number" min={1} max={365} value={targetDays} onChange={(e) => setTargetDays(e.target.value)} placeholder="30" />
-            <label className="mt-4 block text-sm font-extrabold uppercase tracking-wide text-ink/60" htmlFor="plan-min">Min / jour</label>
+            <label className="mt-4 block text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor="plan-min">Min / jour</label>
             <input id="plan-min" className="field mt-1.5" type="number" min={10} max={480} value={dailyMinutes} onChange={(e) => setDailyMinutes(e.target.value)} placeholder="Auto" />
             <button className="btn-green mt-4 w-full" disabled={saving} onClick={savePlan}>{saving ? <Spinner size={18} /> : null} Recalculer</button>
             {saved && <p className="pop-in mt-2 font-display font-bold text-lock-deep">Enregistré.</p>}
@@ -388,13 +593,13 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
           <section className="card p-5" aria-label="Parties du cours">
             <h2 className="font-display text-xl font-extrabold">Parties</h2>
             <ol className="mt-3 space-y-2">
-              {parts.map((part: any) => (
+              {parts.map((part) => (
                 <li key={part.id} className="rounded-2xl bg-cream p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-display font-extrabold leading-snug">{part.idx}. {part.title}</span>
                     <StatusChip status={part.status} />
                   </div>
-                  {part.error && <p className="mt-1 text-sm font-semibold text-berry">{part.error}</p>}
+                  {part.error && <p className="mt-1 text-sm font-semibold text-berry-dark">{part.error}</p>}
                 </li>
               ))}
             </ol>
@@ -406,7 +611,7 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
           {lessons.length === 0 ? (
             <div className="card mt-4 p-8 text-center">
               <Mascot size={80} className="mx-auto" />
-              <p className="mt-3 font-semibold text-ink/60">{course.status === "processing" ? "Première partie en traitement…" : "Aucune leçon pour le moment."}</p>
+              <p className="mt-3 font-semibold text-ink/70">{course.status === "processing" ? "Première partie en traitement…" : "Aucune leçon pour le moment."}</p>
               {course.status !== "processing" && <button className="btn-green mt-4" onClick={launch}><Icon name="play" size={18} /> Traiter</button>}
             </div>
           ) : (
@@ -416,16 +621,16 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
                   <span className="absolute left-0 top-0 flex h-11 w-11 items-center justify-center rounded-full border-[3px] border-ink bg-sun font-display text-lg font-black shadow-chunky">{day}</span>
                   <span className="absolute bottom-0 left-[21px] top-12 w-[3px] rounded bg-ink/10" aria-hidden="true" />
                   <div className="mt-1 space-y-2.5">
-                    {dayLessons.map((lesson: any) => (
+                    {dayLessons.map((lesson) => (
                       <button key={lesson.id} onClick={() => onOpenLesson(lesson.id, course.source_url)} className="card pop-in flex w-full items-center gap-3 p-4 text-left transition-all hover:-translate-y-0.5" style={{ boxShadow: "0 4px 0 rgba(32,36,46,0.12)" }}>
-                        <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${lesson.completed_at ? "bg-lock text-white" : "bg-cream text-ink/60"}`}>
+                        <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${lesson.completed_at ? "bg-lock-deep text-white" : "bg-cream text-ink/75"}`}>
                           {lesson.completed_at ? <Icon name="check" size={22} /> : <Icon name="play" size={20} />}
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate font-display text-lg font-extrabold leading-snug">{lesson.title}</span>
-                          <span className="block text-sm font-semibold text-ink/55">{lesson.kind === "remediation" ? "Mini-leçon · " : ""}{lesson.minutes} min</span>
+                          <span className="block text-sm font-semibold text-ink/70">{lesson.kind === "remediation" ? "Mini-leçon · " : ""}{lesson.minutes} min</span>
                         </span>
-                        <span className="shrink-0 font-display font-black text-ink/35">→</span>
+                        <span className="shrink-0 font-display font-black text-ink/60">→</span>
                       </button>
                     ))}
                   </div>
@@ -442,76 +647,121 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
 /* --------------------------------------------------------------- Settings */
 
 function SettingsView() {
-  const [config, setConfig] = useState<any>(null);
-  const [status, setStatus] = useState<any>(null);
+  const [config, setConfig] = useState<ProviderConfig | null>(null);
+  const [status, setStatus] = useState<ModelsStatus | null>(null);
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
   const [tests, setTests] = useState<Record<string, string>>({});
   const [whisperModel, setWhisperModel] = useState("large-v3-turbo");
-  const [dlState, setDlState] = useState<any>(null);
+  const [dlState, setDlState] = useState<WhisperDownloadState | null>(null);
   const toast = useToast();
+  const prevDlState = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       const [cfg, mdl] = await Promise.all([api.getProviders(), api.modelsStatus()]);
-      setConfig(cfg); setStatus(mdl); setDlState(mdl.whisper_download);
-    } catch (e: any) { setError(e.message); }
+      setConfig(cfg);
+      setStatus(mdl);
+      setDlState(mdl.whisper_download);
+      prevDlState.current = mdl.whisper_download.state;
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Erreur de chargement.");
+    }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+  }, [load]);
 
   useEffect(() => {
     if (dlState?.state !== "downloading") return;
+    let active = true;
     const t = window.setInterval(async () => {
       const s = await api.whisperDownloadStatus().catch(() => null);
-      if (s) setDlState(s);
-      if (s && s.state === "ready") toast.success("Modèle Whisper téléchargé.");
-      if (s && s.state === "failed") toast.error(s.message || "Échec du téléchargement du modèle.");
-      if (s && s.state !== "downloading") load();
+      if (!active || !s) return;
+      setDlState(s);
+      if (prevDlState.current === "downloading" && s.state !== "downloading") {
+        if (s.state === "ready") toast.success("Modèle audio téléchargé.");
+        else if (s.state === "failed") toast.error(s.message || "Échec du téléchargement.");
+        load();
+      }
+      prevDlState.current = s.state;
     }, 3000);
-    return () => window.clearInterval(t);
+    return () => {
+      active = false;
+      window.clearInterval(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dlState?.state, load]);
 
   if (!config) {
     return (
       <div className="mx-auto max-w-3xl px-4 py-16 text-center">
         <ErrorBanner message={error} />
-        {!error && <p className="font-display text-xl font-bold text-ink/60">Chargement…</p>}
+        {!error && <p className="font-display text-xl font-bold text-ink/70">Chargement…</p>}
       </div>
     );
   }
 
-  const endpoints: any[] = config.endpoints || [];
-  const roles = config.roles || {};
-  const roleLabels: Record<string, string> = { structuring: "Leçons", synthesis: "Plan", tutor: "Tuteur", vision: "Images" };
-  const byId = new Map<string, any>((status?.providers || []).map((p: any) => [p.id, p] as [string, any]));
+  const endpoints = config.endpoints || [];
+  const roles = config.roles;
+  const roleLabels: Record<RoleKey, string> = {
+    structuring: "Leçons",
+    synthesis: "Plan global",
+    tutor: "Tuteur",
+    vision: "Analyse d’images",
+  };
+  const byId = new Map((status?.providers || []).map((p) => [p.id, p]));
+  const onlineCount = (status?.providers || []).filter((p) => p.ok).length;
 
-  const setEndpoint = (id: string, field: string, value: string) => {
-    setConfig((c: any) => ({ ...c, endpoints: c.endpoints.map((e: any) => (e.id === id ? { ...e, [field]: value } : e)) }));
+  const setEndpoint = (id: string, field: keyof ProviderEndpoint, value: string) => {
+    setMsg("");
+    setConfig((c) => (c ? { ...c, endpoints: c.endpoints.map((e) => (e.id === id ? { ...e, [field]: value } : e)) } : c));
   };
 
   const save = async () => {
-    setError(""); setMsg("");
-    try { setConfig(await api.putProviders(config)); setMsg("Enregistré."); toast.success("Réglages enregistrés."); }
-    catch (e: any) { setError(e.message); toast.error(e.message); }
+    setError("");
+    setMsg("");
+    try {
+      setConfig(await api.putProviders(config));
+      setMsg("Réglages enregistrés.");
+      toast.success("Réglages enregistrés.");
+    } catch (e: unknown) {
+      const text = e instanceof Error ? e.message : "Erreur.";
+      setError(text);
+      toast.error(text);
+    }
   };
 
   const test = async (id: string) => {
-    setTests((t) => ({ ...t, [id]: "…" }));
+    setTests((t) => ({ ...t, [id]: "Test en cours…" }));
     try {
       const res = await api.testProvider(id);
-      setTests((t) => ({ ...t, [id]: res.ok ? `OK · ${res.latency_ms} ms` : `Échec · ${res.message}` }));
-      if (res.ok) toast.success("Connexion OK."); else toast.error(`Connexion échouée : ${res.message}`);
-    } catch (e: any) { setTests((t) => ({ ...t, [id]: e.message })); toast.error(e.message); }
+      setTests((t) => ({ ...t, [id]: res.ok ? "Connexion réussie." : `Échec : ${res.message}` }));
+      if (res.ok) toast.success("Connexion réussie.");
+      else toast.error(`Connexion échouée : ${res.message}`);
+    } catch (e: unknown) {
+      const text = e instanceof Error ? e.message : "Erreur.";
+      setTests((t) => ({ ...t, [id]: text }));
+      toast.error(text);
+    }
   };
 
   const downloadWhisper = async () => {
     setError("");
-    try { setDlState(await api.whisperDownload(whisperModel)); toast.info("Téléchargement du modèle lancé…"); }
-    catch (e: any) { setError(e.message); toast.error(e.message); }
+    try {
+      const next = await api.whisperDownload(whisperModel);
+      prevDlState.current = next.state;
+      setDlState(next);
+      toast.info("Téléchargement lancé…");
+    } catch (e: unknown) {
+      const text = e instanceof Error ? e.message : "Erreur.";
+      setError(text);
+      toast.error(text);
+    }
   };
 
-  const tr = status?.transcription || {};
+  const tr = status?.transcription;
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
@@ -519,83 +769,93 @@ function SettingsView() {
       <ErrorBanner message={error} />
       {msg && <p className="pop-in mb-5 rounded-2xl bg-lock/15 px-4 py-3 font-display font-extrabold text-lock-deep">{msg}</p>}
 
-      <section className="card p-6" aria-label="Fournisseurs d’IA">
-        <h2 className="font-display text-2xl font-extrabold">IA</h2>
-        <div className="mt-4 space-y-3">
-          {endpoints.map((ep: any) => {
-            const st = byId.get(ep.id);
-            const integrated = INTEGRATED.has(ep.id);
-            const modelOptions: string[] = [...new Set([(ep.model || ""), ...((st?.models || []) as string[])].filter(Boolean))];
-            return (
-              <div key={ep.id} className="flex flex-wrap items-center gap-3 rounded-2xl border-2 border-ink/10 bg-cream/60 p-3.5">
-                <span className={`h-3.5 w-3.5 shrink-0 rounded-full border-2 border-ink/20 ${st?.ok ? "bg-lock" : "bg-white"}`} aria-label={st?.ok ? "Connecté" : "Non connecté"} />
-                <div className="min-w-[180px] flex-1">
-                  <p className="font-display font-extrabold leading-tight">{ep.name}</p>
-                  <p className="font-mono text-[12px] text-ink/50">{ep.base_url}</p>
-                </div>
-                {integrated ? (
-                  <label className="sr-only" htmlFor={`model-${ep.id}`}>Modèle {ep.name}</label>
-                ) : (
-                  <label className="sr-only" htmlFor={`model-${ep.id}`}>Modèle {ep.name}</label>
-                )}
-                <select id={`model-${ep.id}`} className="field !w-auto min-w-[180px] flex-1 !py-2" value={ep.model || ""} onChange={(e) => setEndpoint(ep.id, "model", e.target.value)}>
-                  {modelOptions.length === 0 && <option value="">Modèle…</option>}
-                  {modelOptions.map((m) => <option key={m} value={m}>{m}</option>)}
-                </select>
-                <button className="btn-white !min-h-[44px] !py-2 text-sm" onClick={() => test(ep.id)}>Tester</button>
-                {tests[ep.id] && <p className="w-full text-sm font-bold text-ink/70">{tests[ep.id]}</p>}
-                {!integrated && (
-                  <div className="grid w-full gap-2 pt-1 sm:grid-cols-3">
-                    <input aria-label="Nom" className="field !py-2" value={ep.name} onChange={(e) => setEndpoint(ep.id, "name", e.target.value)} />
-                    <input aria-label="Adresse" className="field !py-2 font-mono text-sm" value={ep.base_url} onChange={(e) => setEndpoint(ep.id, "base_url", e.target.value)} placeholder="https://…/v1" />
-                    <input aria-label="Clé API" className="field !py-2 font-mono text-sm" type="password" autoComplete="off" value={ep.api_key || ""} onChange={(e) => setEndpoint(ep.id, "api_key", e.target.value)} placeholder={ep.api_key_hint ? `Clé (${ep.api_key_hint})` : "Clé API"} />
-                  </div>
-                )}
-              </div>
-            );
-          })}
+      <section className="card p-6" aria-label="Services d’assistant">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-2xl font-extrabold">Assistant de création</h2>
+            <p className="mt-1 text-sm font-semibold text-ink/70">
+              {onlineCount > 0 ? `${onlineCount} service(s) disponible(s) sur ton ordinateur.` : "Aucun service détecté pour le moment."}
+            </p>
+          </div>
+          <button className="btn-white !min-h-[44px]" onClick={load}>
+            <Icon name="refresh" size={18} /> Actualiser
+          </button>
         </div>
 
-        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {Object.entries(roleLabels).map(([role, label]) => (
-            <div key={role}>
-              <label className="text-sm font-extrabold uppercase tracking-wide text-ink/60" htmlFor={`role-${role}`}>{label}</label>
-              <select id={`role-${role}`} className="field mt-1 !py-2" value={roles[role] || ""} onChange={(e) => setConfig((c: any) => ({ ...c, roles: { ...c.roles, [role]: e.target.value } }))}>
-                {endpoints.map((ep: any) => <option key={ep.id} value={ep.id}>{ep.name}</option>)}
-              </select>
-            </div>
-          ))}
-        </div>
-        <button className="btn-green mt-6" onClick={save}>Enregistrer</button>
+        <details className="mt-5 rounded-2xl border-2 border-ink/10 bg-cream/40 p-4">
+          <summary className="cursor-pointer font-display font-extrabold">Options avancées</summary>
+          <div className="mt-4 space-y-3">
+            {endpoints.map((ep) => {
+              const st = byId.get(ep.id);
+              const integrated = INTEGRATED.has(ep.id);
+              const modelOptions = [...new Set([ep.model || "", ...(st?.models || [])].filter(Boolean))];
+              return (
+                <div key={ep.id} className="flex flex-wrap items-center gap-3 rounded-2xl border-2 border-ink/10 bg-white p-3.5">
+                  <span className={`h-3.5 w-3.5 shrink-0 rounded-full border-2 border-ink/25 ${st?.ok ? "bg-lock-deep" : "bg-white"}`} aria-label={st?.ok ? "En ligne" : "Hors ligne"} />
+                  <div className="min-w-[180px] flex-1">
+                    <p className="font-display font-extrabold leading-tight">{ep.name}</p>
+                    <p className="font-mono text-[12px] text-ink/65">{ep.base_url}</p>
+                  </div>
+                  <label className="sr-only" htmlFor={`model-${ep.id}`}>Modèle {ep.name}</label>
+                  <select id={`model-${ep.id}`} className="field !w-auto min-w-[180px] flex-1 !py-2" value={ep.model || ""} onChange={(e) => setEndpoint(ep.id, "model", e.target.value)}>
+                    {modelOptions.length === 0 && <option value="">Modèle…</option>}
+                    {modelOptions.map((m) => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                  <button className="btn-white !min-h-[44px] !py-2 text-sm" onClick={() => test(ep.id)}>Tester</button>
+                  {tests[ep.id] && <p className="w-full text-sm font-bold text-ink/75">{tests[ep.id]}</p>}
+                  {!integrated && (
+                    <div className="grid w-full gap-2 pt-1 sm:grid-cols-3">
+                      <input aria-label="Nom" className="field !py-2" value={ep.name} onChange={(e) => setEndpoint(ep.id, "name", e.target.value)} />
+                      <input aria-label="Adresse" className="field !py-2 font-mono text-sm" value={ep.base_url} onChange={(e) => setEndpoint(ep.id, "base_url", e.target.value)} placeholder="https://…/v1" />
+                      <input aria-label="Clé" className="field !py-2 font-mono text-sm" type="password" autoComplete="off" value={ep.api_key || ""} onChange={(e) => setEndpoint(ep.id, "api_key", e.target.value)} placeholder={ep.api_key_hint ? `Clé enregistrée (${ep.api_key_hint})` : "Clé d’accès"} />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {(Object.entries(roleLabels) as Array<[RoleKey, string]>).map(([role, label]) => (
+              <div key={role}>
+                <label className="text-sm font-extrabold uppercase tracking-wide text-ink/75" htmlFor={`role-${role}`}>{label}</label>
+                <select id={`role-${role}`} className="field mt-1 !py-2" value={roles[role] || ""} onChange={(e) => { setMsg(""); setConfig((c) => (c ? { ...c, roles: { ...c.roles, [role]: e.target.value } } : c)); }}>
+                  {endpoints.map((ep) => <option key={ep.id} value={ep.id}>{ep.name}</option>)}
+                </select>
+              </div>
+            ))}
+          </div>
+          <button className="btn-green mt-6" onClick={save}>Enregistrer</button>
+        </details>
       </section>
 
-      <section className="card mt-6 flex flex-wrap items-center gap-3 p-5" aria-label="Transcription">
+      <section className="card mt-6 flex flex-wrap items-center gap-3 p-5" aria-label="Écoute et transcription">
         <div className="min-w-[200px] flex-1">
-          <h2 className="font-display text-xl font-extrabold">Transcription</h2>
-          {tr.crisper?.available ? (
-            <p className="text-sm font-semibold text-ink/60">
-              CrisperWhisper turbo local détecté ({tr.crisper.size_gb} Go) — aucun téléchargement.
+          <h2 className="font-display text-xl font-extrabold">Écoute audio</h2>
+          {tr?.ready ? (
+            <p className="text-sm font-semibold text-ink/75">
+              Outil de transcription prêt sur ton ordinateur — aucun téléchargement nécessaire.
             </p>
           ) : (
-            <p className="text-sm font-semibold text-ink/60">
-              Whisper {tr.ready ? "installé" : "absent"} · ffmpeg/yt-dlp {tr.tools_ok ? "OK" : "incomplet"} · modèle {tr.model_cached ? "local détecté" : "à télécharger"}
+            <p className="text-sm font-semibold text-ink/75">
+              Module d’écoute à installer{tr?.tools_ok ? "." : " (outils vidéo manquants sur ce poste)."}
             </p>
           )}
         </div>
-        {!tr.crisper?.available && (
+        {!tr?.crisper?.available && (
           <>
-            <label className="sr-only" htmlFor="whisper-size">Taille du modèle Whisper</label>
+            <label className="sr-only" htmlFor="whisper-size">Qualité d’écoute</label>
             <select id="whisper-size" className="field !w-auto !py-2" value={whisperModel} onChange={(e) => setWhisperModel(e.target.value)}>
-              <option value="large-v3-turbo">large-v3-turbo</option>
-              <option value="medium">medium</option>
-              <option value="small">small</option>
+              <option value="large-v3-turbo">Élevée (recommandée)</option>
+              <option value="medium">Équilibrée</option>
+              <option value="small">Rapide</option>
             </select>
             <button className="btn-green !py-2.5" disabled={dlState?.state === "downloading"} onClick={downloadWhisper}>
               {dlState?.state === "downloading" ? <Spinner size={18} /> : null} {dlState?.state === "downloading" ? "Téléchargement…" : "Télécharger"}
             </button>
           </>
         )}
-        {dlState?.message && <p className="w-full text-sm font-bold text-ink/70">{dlState.message}</p>}
+        {dlState?.message && <p className="w-full text-sm font-bold text-ink/75">{dlState.message}</p>}
       </section>
     </div>
   );

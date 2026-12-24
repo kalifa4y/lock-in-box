@@ -22,26 +22,29 @@ body {
   box-shadow: 0 1px 0 0 rgba(32, 36, 46, 0.22);
 }
 .btn-chunky:disabled {
-  opacity: 0.45;
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
 .btn-green {
-  @apply btn-chunky bg-lock text-white;
+  @apply btn-chunky bg-lock-deep text-white;
 }
 .btn-white {
-  @apply btn-chunky bg-white text-ink border-2 border-ink/10;
+  @apply btn-chunky bg-white text-ink border-2 border-ink/15;
   box-shadow: 0 4px 0 0 rgba(32, 36, 46, 0.12);
 }
 .btn-sun {
   @apply btn-chunky bg-sun text-ink;
 }
+.btn-danger {
+  @apply btn-chunky bg-berry-dark text-white;
+}
 .btn-ghost {
-  @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 py-2 font-display font-bold text-ink/70 hover:bg-ink/5 transition-colors;
+  @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 py-2 font-display font-bold text-ink/75 hover:bg-ink/5 transition-colors;
 }
 
 .field {
-  @apply w-full min-h-[48px] rounded-2xl border-2 border-ink/10 bg-white px-4 py-3 text-base outline-none focus:border-lock transition-colors;
+  @apply w-full min-h-[48px] rounded-2xl border-2 border-ink/15 bg-white px-4 py-3 text-base text-ink placeholder:text-ink/50 outline-none focus:border-lock-deep transition-colors;
 }
 
 .card {
@@ -62,4 +65,11 @@ body {
 }
 .pop-in {
   animation: pop-in 0.25s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mascot-bob,
+  .pop-in {
+    animation: none !important;
+  }
 }

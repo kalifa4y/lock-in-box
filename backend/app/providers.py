@@ -10,12 +10,14 @@ import base64
 import os
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 
 from . import store
 
 ROLES = ("structuring", "synthesis", "tutor", "vision")
+ALLOWED_API_KEY_ENVS = {"OMNIROUTE_API_KEY", "FREELLMAPI_API_KEY"}
 
 
 class ProviderError(RuntimeError):
@@ -70,11 +72,19 @@ DEFAULT_ROLES = {
     "structuring": "failover",
     "synthesis": "failover",
     "tutor": "failover",
-    # OmniRoute's vision upstream currently fails (expired kilocode auth in
-    # the user's dashboard) and the failover gateway cannot route vision;
-    # FreeLLMAPI direct (auto) describes frames reliably.
+    # Default vision to FreeLLMAPI direct; users can still override it to any endpoint.
     "vision": "freellmapi",
 }
+
+
+def validate_base_url(url: str) -> str:
+    clean = (url or "").strip().rstrip("/")
+    if not clean:
+        return ""
+    parsed = urlparse(clean)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ProviderError("Adresse fournisseur invalide (http:// ou https:// requis).")
+    return clean
 
 
 def default_config() -> dict:
@@ -105,10 +115,7 @@ def _normalize_config(cfg: dict) -> tuple[dict, bool]:
     roles = dict(cfg.get("roles") or {})
     valid_ids = {ep["id"] for ep in ordered}
     for role, fallback in DEFAULT_ROLES.items():
-        if role == "vision" and roles.get(role) == "omniroute-vision":
-            roles[role] = fallback
-            changed = True
-        elif roles.get(role) in REMOVED_ENDPOINT_IDS or roles.get(role) not in valid_ids:
+        if roles.get(role) in REMOVED_ENDPOINT_IDS or roles.get(role) not in valid_ids:
             roles[role] = fallback
             changed = True
     return {"endpoints": ordered, "roles": roles}, changed
@@ -144,22 +151,30 @@ def save_config(incoming: dict) -> dict:
     """Merge frontend payload with stored keys (empty key = keep stored key)."""
     current = get_config()
     by_id = {ep["id"]: ep for ep in current.get("endpoints", [])}
+    preset_env = {ep["id"]: ep["api_key_env"] for ep in PRIORITY_ENDPOINTS}
     endpoints = []
     for ep in incoming.get("endpoints", []):
-        old = by_id.get(ep.get("id", ""), {})
-        key = ep.get("api_key") or old.get("api_key", "")
+        ep_id = str(ep.get("id") or store.new_id()).strip()[:64]
+        old = by_id.get(ep_id, {})
+        key = (ep.get("api_key") or "").strip() or old.get("api_key", "")
+        # Never trust client-supplied api_key_env: only built-in allowlisted names are kept.
+        env_name = preset_env.get(ep_id) or old.get("api_key_env", "")
+        if env_name not in ALLOWED_API_KEY_ENVS:
+            env_name = ""
+        base_url = validate_base_url(ep.get("base_url") or "")
         endpoints.append(
             {
-                "id": ep.get("id") or store.new_id(),
-                "name": ep.get("name") or "Endpoint",
-                "base_url": (ep.get("base_url") or "").rstrip("/"),
+                "id": ep_id,
+                "name": (ep.get("name") or "Endpoint").strip()[:80],
+                "base_url": base_url,
                 "api_key": key,
-                "api_key_env": ep.get("api_key_env") or old.get("api_key_env", ""),
-                "model": ep.get("model") or "",
+                "api_key_env": env_name,
+                "model": (ep.get("model") or "").strip()[:160],
             }
         )
-    roles = {r: incoming.get("roles", {}).get(r, DEFAULT_ROLES[r]) for r in ROLES}
-    cfg = {"endpoints": endpoints, "roles": roles}
+    raw_roles = incoming.get("roles") or {}
+    roles = {r: str(raw_roles.get(r, DEFAULT_ROLES[r])) for r in ROLES}
+    cfg, _ = _normalize_config({"endpoints": endpoints, "roles": roles})
     store.set_setting("provider_config", cfg)
     return mask_config(cfg)
 
@@ -254,7 +269,10 @@ def describe_image(ep: dict, image_path: Path, prompt: str) -> str:
 
 def test_endpoint(ep: dict) -> dict:
     start = time.time()
-    base = (ep.get("base_url") or "").rstrip("/")
+    try:
+        base = validate_base_url(ep.get("base_url") or "")
+    except ProviderError as exc:
+        return {"ok": False, "message": str(exc), "latency_ms": 0}
     if not base:
         return {"ok": False, "message": "URL manquante.", "latency_ms": 0}
     try:
@@ -262,14 +280,20 @@ def test_endpoint(ep: dict) -> dict:
             resp = client.get(base + "/models", headers=_headers(ep))
         latency = int((time.time() - start) * 1000)
         if resp.status_code < 400:
-            ids = []
+            ids: list[str] = []
             try:
-                ids = [m.get("id", "") for m in resp.json().get("data", [])][:5]
+                body = resp.json()
+                ids = [m.get("id", "") for m in body.get("data", []) if isinstance(m, dict) and m.get("id")]
             except ValueError:
-                pass
+                return {"ok": False, "message": "Réponse non exploitable sur /models.", "latency_ms": latency}
+            configured = (ep.get("model") or "").strip()
+            suffix = ""
+            if configured and ids and configured not in ids:
+                suffix = f" (modèle « {configured} » absent de la liste)"
+            preview = ", ".join(ids[:5]) if ids else "(liste vide)"
             return {
                 "ok": True,
-                "message": "Connexion OK. Modèles exposés : " + (", ".join(ids) if ids else "(liste non fournie)"),
+                "message": f"Connexion OK. Modèles exposés : {preview}{suffix}",
                 "latency_ms": latency,
             }
         return {"ok": False, "message": f"HTTP {resp.status_code} sur /models.", "latency_ms": latency}
