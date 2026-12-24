@@ -262,6 +262,37 @@ const ToastCtx = createContext<{ push: (kind: ToastKind, message: string) => voi
 
 export const useToast = () => useContext(ToastCtx);
 
+/** Turn technical error text into a plain sentence a non-technical user understands. */
+export function friendlyMessage(message: string): string {
+  const m = (message || "").trim();
+  if (!m) return "";
+  if (/json|delimiter|expecting|line \d+ column|char \d+|traceback|syntaxerror|typeerror|\.py\b/i.test(m)) {
+    return "La rédaction de cette partie n’a pas abouti. Tu peux relancer le traitement pour réessayer.";
+  }
+  if (/\b401\b|\b403\b|unauthorized|forbidden|api[_ ]?key|clé api|authent/i.test(m)) {
+    return "Connexion refusée par le service utilisé. Vérifie tes réglages, puis réessaie.";
+  }
+  if (/youtube|youtu\.be|could not resolve host|\bdns\b|curl|unable to download|transporterror/i.test(m)) {
+    return "Impossible de récupérer la vidéo pour le moment — vérifie ta connexion internet, puis relance le traitement.";
+  }
+  if (/ffmpeg|playlist|manifest/i.test(m)) {
+    return "La récupération des images de cette partie a échoué. Tu peux relancer le traitement.";
+  }
+  if (/connect|timed?\s?out|délai|unreachable|econn|network|réseau|\b502\b|\b503\b|\b504\b/i.test(m)) {
+    return "Le service n’a pas répondu. Vérifie qu’il est bien démarré, puis réessaie.";
+  }
+  if (/whisper|transcription audio|transcrire|téléchargement audio/i.test(m)) {
+    return "L’écoute de la vidéo a échoué pour cette partie. Tu peux relancer le traitement.";
+  }
+  if (/aucune leçon|n’a produit aucune|pas de leçon/i.test(m)) {
+    return "Aucune leçon n’a pu être créée pour cette partie. Tu peux relancer le traitement.";
+  }
+  if (/ERROR:|https?:\/\/|\.py\b/.test(m) || m.length > 180) {
+    return "Cette partie n’a pas pu être traitée. Tu peux relancer le traitement pour réessayer.";
+  }
+  return m.replace(/^Échec\s*:\s*/i, "");
+}
+
 /** Top-center toasts with WCAG AA contrast and timer cleanup. */
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -277,7 +308,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const push = useCallback((kind: ToastKind, message: string) => {
     const id = ++idRef.current;
-    setToasts((t) => [...t, { id, kind, message }]);
+    setToasts((t) => [...t, { id, kind, message: kind === "error" ? friendlyMessage(message) : message }]);
     const timer = window.setTimeout(() => {
       setToasts((t) => t.filter((x) => x.id !== id));
       timersRef.current = timersRef.current.filter((x) => x !== timer);
@@ -324,7 +355,7 @@ export function ErrorBanner({ message }: { message: string }) {
   if (!message) return null;
   return (
     <div ref={ref} className="pop-in mb-5 rounded-2xl border-2 border-berry-dark/40 bg-berry/15 px-4 py-3 font-semibold text-ink" role="alert">
-      {message}
+      {friendlyMessage(message)}
     </div>
   );
 }
@@ -332,10 +363,10 @@ export function ErrorBanner({ message }: { message: string }) {
 export function StatusChip({ status }: { status: string }) {
   const map: Record<string, { label: string; cls: string }> = {
     created: { label: "À traiter", cls: "bg-ink/10 text-ink/80" },
-    processing: { label: "Traitement…", cls: "bg-sun/30 text-ink" },
+    processing: { label: "En cours", cls: "bg-sun/30 text-ink" },
     ready: { label: "Prêt", cls: "bg-lock/20 text-lock-deep" },
-    partial: { label: "Partiel", cls: "bg-sun/30 text-ink" },
-    failed: { label: "Échec", cls: "bg-berry/25 text-berry-dark" },
+    partial: { label: "Presque prêt", cls: "bg-sun/30 text-ink" },
+    failed: { label: "À réessayer", cls: "bg-berry/25 text-berry-dark" },
     pending: { label: "En attente", cls: "bg-ink/10 text-ink/80" },
   };
   const item = map[status] ?? { label: status, cls: "bg-ink/10 text-ink/80" };

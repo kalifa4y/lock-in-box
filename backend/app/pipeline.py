@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -17,6 +18,29 @@ from .planning import replan_course
 
 class PipelineError(RuntimeError):
     pass
+
+
+def human_error(message: str) -> str:
+    """Turn a technical failure into a plain-language message for the user."""
+    m = message or ""
+    if re.search(r"json|delimiter|expecting|line \d+ column|char \d+|traceback|\.py\b", m, re.I):
+        return "La rédaction de cette partie n’a pas abouti. Tu peux relancer le traitement pour réessayer."
+    if re.search(r"\b401\b|\b403\b|unauthorized|forbidden|api[_ ]?key|authent", m, re.I):
+        return "Connexion refusée par le service utilisé. Vérifie tes réglages, puis réessaie."
+    if re.search(r"youtube|youtu\.be|could not resolve host|\bdns\b|curl|unable to download|transporterror", m, re.I):
+        return "Impossible de récupérer la vidéo pour le moment — vérifie ta connexion internet, puis relance le traitement."
+    if re.search(r"ffmpeg|playlist|manifest", m, re.I):
+        return "La récupération des images de cette partie a échoué. Tu peux relancer le traitement."
+    if re.search(r"connect|timed?\s?out|délai|unreachable|econn|network|réseau|\b502\b|\b503\b|\b504\b", m, re.I):
+        return "Le service n’a pas répondu. Vérifie qu’il est bien démarré, puis réessaie."
+    if re.search(r"whisper|transcription audio|transcrire|téléchargement audio", m, re.I):
+        return "L’écoute de la vidéo a échoué pour cette partie. Tu peux relancer le traitement."
+    if re.search(r"aucune leçon|n’a produit aucune", m, re.I):
+        return "Aucune leçon n’a pu être créée pour cette partie. Tu peux relancer le traitement."
+    cleaned = re.sub(r"^Échec\s*:\s*", "", m).strip()
+    if "ERROR:" in cleaned or "://" in cleaned or len(cleaned) > 200:
+        return "Cette partie n’a pas pu être traitée. Tu peux relancer le traitement pour réessayer."
+    return cleaned[:300]
 
 
 LANGUAGE_NAMES = {"fr": "français", "en": "anglais", "es": "espagnol", "de": "allemand"}
@@ -148,11 +172,11 @@ def create_pdf_course(saved_path: Path, original_name: str, target_days: int | N
 def _extract_json(text: str) -> dict:
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
-        raise PipelineError("La réponse du modèle ne contient pas de JSON exploitable.")
+        raise PipelineError("La rédaction n’a pas abouti (réponse du modèle illisible).")
     try:
         return json.loads(text[start:end + 1])
     except ValueError as exc:
-        raise PipelineError(f"JSON du modèle illisible : {exc}") from exc
+        raise PipelineError("La rédaction n’a pas abouti (réponse du modèle illisible).") from exc
 
 
 def _norm_str_list(value) -> list[str]:
@@ -184,13 +208,25 @@ def generate_lessons(
         "avec le résultat attendu. Le quiz vérifie la compréhension du segment, réponses ancrées dans le texte."
     )
     user = f"Partie du cours : {chapter_title}\n\n{source_text}" if chapter_title else source_text
-    raw = providers.chat_role(
-        role,
-        [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        max_tokens=6000,
-        temperature=0.3,
-    )
-    data = _extract_json(raw)
+    data = None
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        instr = system
+        if attempt:
+            instr += " Attention : la réponse précédente était illisible. Réponds uniquement avec du JSON valide, en plus court et plus simple."
+        raw = providers.chat_role(
+            role,
+            [{"role": "system", "content": instr}, {"role": "user", "content": user}],
+            max_tokens=6000,
+            temperature=0.3,
+        )
+        try:
+            data = _extract_json(raw)
+            break
+        except PipelineError as exc:
+            last_exc = exc
+    if data is None:
+        raise PipelineError("La rédaction de cette partie n’a pas abouti. Réessaie en relançant le traitement.") from last_exc
     lessons = data.get("lessons") or []
     if not isinstance(lessons, list) or not lessons:
         raise PipelineError("Le modèle n’a produit aucune leçon pour ce segment.")
@@ -577,8 +613,8 @@ def _process_course_inner(course_id: str, cancel_event: threading.Event) -> None
                 _set_part(part["id"], status="pending", error=None)
                 raise
             except Exception as exc:
-                _set_part(part["id"], status="failed", error=str(exc)[:1000])
-                _log(course_id, part["id"], f"Échec : {exc}", "error")
+                _set_part(part["id"], status="failed", error=human_error(str(exc))[:300])
+                _log(course_id, part["id"], f"Échec : {human_error(str(exc))}", "error")
         if ready == 0:
             raise PipelineError("Aucune partie n’a pu être traitée. Vérifie les réglages fournisseurs/modèles, puis relance.")
         _check_cancelled(course_id, cancel_event)
@@ -611,8 +647,8 @@ def _process_course_inner(course_id: str, cancel_event: threading.Event) -> None
         with store.connect() as conn:
             exists = conn.execute("SELECT 1 FROM courses WHERE id=?", (course_id,)).fetchone()
         if exists:
-            _set_course(course_id, status="failed", error=str(exc)[:1000])
-            _log(course_id, None, f"Échec du traitement : {exc}", "error")
+            _set_course(course_id, status="failed", error=human_error(str(exc))[:300])
+            _log(course_id, None, f"Échec du traitement : {human_error(str(exc))}", "error")
 
 
 def start_processing(course_id: str) -> bool:

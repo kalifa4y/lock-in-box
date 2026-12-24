@@ -14,7 +14,7 @@ import {
   type WhisperDownloadState,
   type YoutubePreview,
 } from "./api";
-import { ErrorBanner, Icon, Mascot, Spinner, StatusChip, ToastProvider, useToast } from "./components";
+import { ErrorBanner, friendlyMessage, Icon, Mascot, Spinner, StatusChip, ToastProvider, useToast } from "./components";
 import LessonView from "./LessonView";
 
 type View =
@@ -376,9 +376,9 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
     const prev = prevStatus.current;
     const cur = course?.status;
     if (prev === "processing" && cur && cur !== "processing") {
-      if (cur === "ready") toast.success("Traitement terminé — cours prêt.");
-      else if (cur === "partial") toast.info("Traitement partiel — voir le journal ci-dessous.");
-      else if (cur === "failed") toast.error(course?.error ? `Échec : ${course.error}` : "Le traitement a échoué — voir le journal ci-dessous.");
+      if (cur === "ready") toast.success("Cours entièrement prêt — toutes les parties sont terminées.");
+      else if (cur === "partial") toast.info("Traitement terminé en partie — relance pour finir le reste.");
+      else if (cur === "failed") toast.error(friendlyMessage(course?.error || "") || "Le traitement s’est arrêté. Relance pour réessayer.");
     }
     if (cur) prevStatus.current = cur;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -389,7 +389,7 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
     setLaunching(true);
     try {
       await api.processCourse(courseId);
-      toast.info("Traitement lancé — tu peux suivre le journal ci-dessous.");
+      toast.info("Traitement lancé — la progression s’affiche ci-dessous.");
       await load();
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "Erreur.";
@@ -472,6 +472,31 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
   }
   const doneCount = lessons.filter((l) => l.completed_at).length;
   const pct = lessons.length ? Math.round((doneCount / lessons.length) * 100) : 0;
+  const partsReady = parts.filter((p) => p.status === "ready").length;
+  const partsPct = parts.length ? Math.round((partsReady * 100) / parts.length) : 0;
+  const currentPart = parts.find((p) => p.status === "processing") || parts.find((p) => p.status === "pending");
+  const lastLogMsg = logs.length ? logs[logs.length - 1].message : "";
+  const stepLabel = /[Tt]ranscription|[Ww]hisper/.test(lastLogMsg)
+    ? "écoute de la vidéo"
+    : /[Cc]apture|[Cc]lip|extraits vidéo/.test(lastLogMsg)
+      ? "récupération des images et extraits"
+      : /leçon/.test(lastLogMsg)
+        ? "rédaction des leçons"
+        : /sous-titres/.test(lastLogMsg)
+          ? "récupération des paroles"
+          : /[Tt]éléchargement/.test(lastLogMsg)
+            ? "récupération de l’audio"
+            : "traitement";
+  const statusSentence =
+    course.status === "ready"
+      ? "Cours entièrement prêt — toutes les parties sont terminées."
+      : course.status === "processing"
+        ? `Traitement en cours — partie ${currentPart ? currentPart.idx : "…"} sur ${parts.length} : ${stepLabel}…`
+        : course.status === "partial"
+          ? `Traitement arrêté en cours de route — ${partsReady} partie(s) prête(s) sur ${parts.length}. Relance pour terminer le reste.`
+          : course.status === "failed"
+            ? "Le traitement s’est arrêté. Relance pour réessayer les parties en échec."
+            : "Prêt à être traité.";
   const showLogs = logs.length > 0 && (course.status === "processing" || course.status === "partial" || course.status === "failed");
 
   return (
@@ -489,7 +514,7 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
           {course.source_url && (
             <a className="mt-1 inline-block font-bold text-lock-deep underline decoration-2 underline-offset-4" href={course.source_url} target="_blank" rel="noreferrer">Vidéo d’origine</a>
           )}
-          {course.error && <p className="mt-3 rounded-2xl bg-berry/15 p-4 font-semibold text-ink">{course.error}</p>}
+          {course.error && <p className="mt-3 rounded-2xl border-2 border-ink/10 bg-cream p-4 font-semibold text-ink">{friendlyMessage(course.error)}</p>}
         </div>
         <div className="flex items-center gap-2">
           {confirmDelete ? (
@@ -511,10 +536,11 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
           <div className="mt-2 h-4 overflow-hidden rounded-full bg-ink/10" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
             <div className="h-full rounded-full bg-lock-deep transition-all" style={{ width: `${pct}%` }} />
           </div>
-          <p className="mt-1.5 text-sm font-semibold text-ink/70">{parts.filter((p) => p.status === "ready").length}/{parts.length} parties prêtes</p>
-          {course.status === "processing" && (
-            <div className="mt-2 h-2 overflow-hidden rounded-full bg-ink/10" aria-label="Traitement en cours"><div className="h-full w-1/3 animate-pulse rounded-full bg-sun" /></div>
-          )}
+          <p className="mt-1.5 text-sm font-semibold text-ink/70">{partsReady}/{parts.length} parties terminées</p>
+          <p className="mt-1 font-display font-extrabold">{statusSentence}</p>
+          <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-ink/10" role="progressbar" aria-valuenow={partsPct} aria-valuemin={0} aria-valuemax={100} aria-label="Progression du traitement">
+            <div className="h-full rounded-full bg-lock-deep transition-all" style={{ width: `${partsPct}%` }} />
+          </div>
           {course.status === "processing" && (() => {
             const lastAt = logs.length ? new Date(logs[logs.length - 1].created_at).getTime() : NaN;
             const stale = Number.isFinite(lastAt) && Date.now() - lastAt > 180_000;
@@ -545,8 +571,9 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
       </div>
 
       {showLogs && (
-        <details className="card mt-4 p-4" open={course.status === "processing" || course.status === "failed"}>
-          <summary className="cursor-pointer font-display font-extrabold">Journal d’activité</summary>
+        <details className="card mt-4 p-4">
+          <summary className="cursor-pointer font-display font-extrabold">Détails du traitement</summary>
+          <p className="mt-1 text-sm font-semibold text-ink/65">Chaque étape, si tu veux vérifier ce qui se passe.</p>
           <ol className="mt-2 max-h-56 space-y-1 overflow-auto rounded-2xl bg-ink/[0.04] p-3 font-mono text-[13px]">
             {logs.slice(-50).map((line, i) => (
               <li key={line.id ?? i} className={line.level === "error" ? "font-bold text-berry-dark" : line.level === "warn" ? "text-ink" : "text-ink/80"}>
@@ -599,7 +626,16 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
                     <span className="font-display font-extrabold leading-snug">{part.idx}. {part.title}</span>
                     <StatusChip status={part.status} />
                   </div>
-                  {part.error && <p className="mt-1 text-sm font-semibold text-berry-dark">{part.error}</p>}
+                  {part.error && part.status !== "ready" && (
+                    <div className="mt-1.5">
+                      <p className="text-sm font-semibold text-ink/75">{friendlyMessage(part.error)}</p>
+                      {course.status !== "processing" && (
+                        <button className="btn-white mt-1.5 !min-h-[44px] !py-1.5 text-sm" disabled={launching} onClick={launch}>
+                          {launching ? <Spinner size={16} /> : <Icon name="play" size={16} />} Réessayer
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </li>
               ))}
             </ol>
