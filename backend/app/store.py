@@ -1,4 +1,4 @@
-"""SQLite storage for Lock-in Box (single local user, zero server database)."""
+"""SQLite storage for Lockin (single local user, zero server database)."""
 from __future__ import annotations
 
 import contextlib

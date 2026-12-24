@@ -1,1 +1,1 @@
-"""Lock-in Box backend."""
+"""Lockin backend."""

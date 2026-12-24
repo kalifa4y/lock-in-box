@@ -7,19 +7,17 @@ body {
 }
 
 ::selection {
-  background: #ffb020;
+  background: #FF0421;
 }
 
 .btn-chunky {
-  @apply inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl px-5 py-3 font-display text-base font-extrabold tracking-wide transition-all duration-75 select-none;
-  box-shadow: 0 4px 0 0 rgba(32, 36, 46, 0.22);
+  @apply inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg px-5 py-3 font-display text-base font-extrabold tracking-wide transition-colors duration-75 select-none;
 }
 .btn-chunky:hover:not(:disabled) {
-  filter: brightness(1.04);
+  filter: brightness(1.08);
 }
 .btn-chunky:active:not(:disabled) {
-  transform: translateY(3px);
-  box-shadow: 0 1px 0 0 rgba(32, 36, 46, 0.22);
+  transform: translateY(1px);
 }
 .btn-chunky:disabled {
   opacity: 0.55;
@@ -30,33 +28,24 @@ body {
   @apply btn-chunky bg-lock-deep text-white;
 }
 .btn-white {
-  @apply btn-chunky bg-white text-ink border-2 border-ink/15;
-  box-shadow: 0 4px 0 0 rgba(32, 36, 46, 0.12);
+  @apply btn-chunky bg-cream text-ink border-2 border-ink/15;
 }
 .btn-sun {
   @apply btn-chunky bg-sun text-ink;
 }
 .btn-danger {
-  @apply btn-chunky bg-berry-dark text-white;
+  @apply btn-chunky bg-lock-deep text-white;
 }
 .btn-ghost {
   @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 py-2 font-display font-bold text-ink/75 hover:bg-ink/5 transition-colors;
 }
 
 .field {
-  @apply w-full min-h-[48px] rounded-2xl border-2 border-ink/15 bg-white px-4 py-3 text-base text-ink placeholder:text-ink/50 outline-none focus:border-lock-deep transition-colors;
+  @apply w-full min-h-[48px] rounded-lg border-2 border-ink/15 bg-cream px-4 py-3 text-base text-ink placeholder:text-ink/50 outline-none focus:border-lock-deep transition-colors;
 }
 
 .card {
-  @apply rounded-3xl border-2 border-ink/10 bg-white shadow-card;
-}
-
-@keyframes bob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-6px); }
-}
-.mascot-bob {
-  animation: bob 2.6s ease-in-out infinite;
+  @apply rounded-xl border-2 border-ink/10 bg-cream;
 }
 
 @keyframes pop-in {
@@ -68,7 +57,6 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mascot-bob,
   .pop-in {
     animation: none !important;
   }

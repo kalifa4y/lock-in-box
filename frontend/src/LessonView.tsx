@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fmtTimestamp, type ChatTurn, type Lesson, type QuizAttemptResult, type SimplifyMode } from "./api";
-import { ErrorBanner, Icon, Mascot, PomodoroTimer, SafeMarkdown, Spinner, useToast } from "./components";
+import { ErrorBanner, Icon, PomodoroTimer, SafeMarkdown, Spinner, useToast } from "./components";
 
 function youtubeBase(sourceUrl?: string | null): string | null {
   if (!sourceUrl) return null;
@@ -241,7 +241,7 @@ export default function LessonView({
               <h2 className="font-display text-2xl font-extrabold">Extraits</h2>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 {clips.map((clip, i) => (
-                  <figure key={clip.name || i} className="overflow-hidden rounded-2xl border-2 border-ink/10 bg-ink">
+                  <figure key={clip.name || i} className="overflow-hidden rounded-2xl border-2 border-ink/10 bg-black">
                     <video controls preload="metadata" className="aspect-video w-full bg-black" src={clip.url} />
                     <figcaption className="flex items-center justify-between px-3 py-2 text-sm font-bold text-white">
                       <span>{fmtTimestamp(clip.at_sec)}</span>
@@ -260,7 +260,7 @@ export default function LessonView({
               <h2 className="font-display text-2xl font-extrabold">À l’écran</h2>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 {frames.map((frame, i) => (
-                  <figure key={frame.name || i} className="overflow-hidden rounded-2xl border-2 border-ink/10 bg-white">
+                  <figure key={frame.name || i} className="overflow-hidden rounded-2xl border-2 border-ink/10 bg-cream">
                     <img src={frame.url} alt={frame.description || `Capture à ${fmtTimestamp(frame.at_sec)}`} className="aspect-video w-full object-cover" loading="lazy" />
                     <figcaption className="p-3">
                       <div className="flex items-center justify-between gap-2">
@@ -282,12 +282,12 @@ export default function LessonView({
                   {steps.map((step, i) => {
                     const done = doneSteps.includes(i);
                     return (
-                      <li key={i} className={`flex gap-4 rounded-2xl border-2 p-4 transition-colors ${done ? "border-lock/50 bg-lock/10" : "border-ink/10 bg-white"}`}>
+                      <li key={i} className={`flex gap-4 rounded-2xl border-2 p-4 transition-colors ${done ? "border-lock/50 bg-lock/10" : "border-ink/10 bg-cream"}`}>
                         <button
                           onClick={() => toggleStep(i, !done)}
                           aria-pressed={done}
                           aria-label={done ? "Marquer comme non fait" : "Marquer comme fait"}
-                          className={`mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border-[3px] font-display text-lg font-black transition-all ${done ? "border-lock-deep bg-lock-deep text-white" : "border-ink/25 bg-white text-transparent hover:border-lock-deep"}`}
+                          className={`mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border-[3px] font-display text-lg font-black transition-all ${done ? "border-lock-deep bg-lock-deep text-white" : "border-ink/25 bg-cream text-transparent hover:border-lock-deep"}`}
                         >
                           <Icon name="check" size={22} />
                         </button>
@@ -321,7 +321,7 @@ export default function LessonView({
                       {q.choices.map((choice, ci) => {
                         const selected = answers[qi] === ci;
                         const isAnswer = ci === q.answer_index;
-                        let cls = "border-ink/15 bg-white hover:border-lock-deep";
+                        let cls = "border-ink/15 bg-cream hover:border-lock-deep";
                         if (submitted && isAnswer) cls = "border-lock-deep bg-lock/15";
                         else if (submitted && selected && !isAnswer) cls = "border-berry-dark bg-berry/15";
                         else if (selected) cls = "border-lock-deep bg-lock/10";
@@ -378,7 +378,7 @@ export default function LessonView({
 
           <section className="card pop-in mt-6 p-6 sm:p-8" aria-label="Tuteur">
             <div className="flex items-start gap-4">
-              <Mascot size={64} mood="focus" className="shrink-0" />
+              <img src="/logo-lockin.png" alt="" className="h-10 w-auto shrink-0 ring-1 ring-white/15" />
               <h2 className="self-center font-display text-2xl font-extrabold">Tuteur</h2>
             </div>
             <div className="mt-5 flex flex-wrap gap-2">

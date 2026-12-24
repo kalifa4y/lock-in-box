@@ -1,4 +1,4 @@
-"""Lock-in Box API — local-first web app.
+"""Lockin API — local-first web app.
 
 Run:  py -3.14 -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8765
 """
@@ -47,7 +47,7 @@ CSP_HEADER = (
     "frame-ancestors 'none'"
 )
 
-app = FastAPI(title="Lock-in Box", version="0.1.0")
+app = FastAPI(title="Lockin", version="0.1.0")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 app.add_middleware(
     CORSMiddleware,
@@ -296,7 +296,7 @@ class PreviewIn(BaseModel):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "app": "lock-in-box", "version": "0.1.0"}
+    return {"ok": True, "app": "lockin", "version": "0.1.0"}
 
 
 @app.post("/api/preview/youtube")
@@ -596,7 +596,7 @@ def lesson_chat(lesson_id: str, body: ChatMessage):
         f"- À {_fmt(f.get('at_sec', 0))} : {f.get('description', '')}" for f in frames[:12]
     )
     system = (
-        "Tu es le tuteur Lock-in Box de cette leçon. Tu réponds directement, en français simple et bref, "
+        "Tu es le tuteur Lockin de cette leçon. Tu réponds directement, en français simple et bref, "
         "en t’appuyant UNIQUEMENT sur le contexte fourni (leçon, transcription, descriptions d’images). "
         "Tu guides par questions et indices avant de donner la réponse complète. Si la réponse n’est pas "
         "dans le contexte, dis-le honnêtement et oriente vers le passage horodaté concerné. "
@@ -628,7 +628,7 @@ def lesson_simplify(lesson_id: str, body: Simplify):
     instruction = modes.get(body.mode, modes["simple"])
     try:
         text = providers.chat_role("tutor", [
-            {"role": "system", "content": "Tu es le tuteur Lock-in Box. Tu réponds directement, en français simple, fidèle au contexte fourni, sans exposer ton raisonnement interne."},
+            {"role": "system", "content": "Tu es le tuteur Lockin. Tu réponds directement, en français simple, fidèle au contexte fourni, sans exposer ton raisonnement interne."},
             {"role": "user", "content": f"{instruction}\n\nContexte :\n{_lesson_context(lesson)}"},
         ], max_tokens=6000, temperature=0.4)
     except providers.ProviderError as exc:
@@ -828,6 +828,6 @@ else:
     @app.get("/")
     def root_missing_frontend():
         return {
-            "app": "Lock-in Box (backend)",
+            "app": "Lockin (backend)",
             "message": "Frontend non compilé. Lance : cd frontend && npm install && npm run build, puis relance le serveur.",
         }

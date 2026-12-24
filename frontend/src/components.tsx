@@ -1,40 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 
-/** Lock-in Box mascot: an original little cardboard box with a padlock. */
-export function Mascot({ size = 96, mood = "happy", className = "" }: { size?: number; mood?: "happy" | "focus"; className?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 120 120" fill="none" className={className} role="img" aria-label="Mascotte Lock-in Box">
-      <path d="M22 72 L10 82" stroke="#20242e" strokeWidth="6" strokeLinecap="round" />
-      <path d="M98 72 L110 60" stroke="#20242e" strokeWidth="6" strokeLinecap="round" />
-      {mood === "focus" && <path d="M104 48 l8 -8 M112 40 l-2 8 M112 40 l-8 -2" stroke="#ffb020" strokeWidth="4" strokeLinecap="round" />}
-      <rect x="24" y="38" width="72" height="66" rx="10" fill="#e8b06f" stroke="#20242e" strokeWidth="4" />
-      <path d="M24 58 H96" stroke="#20242e" strokeWidth="4" />
-      <path d="M60 38 V58" stroke="#20242e" strokeWidth="4" />
-      <path d="M24 48 L60 38 L96 48" stroke="#c98a4b" strokeWidth="5" strokeLinecap="round" />
-      <path d="M50 84 v-8 a10 10 0 0 1 20 0 v8" stroke="#20242e" strokeWidth="5" fill="none" strokeLinecap="round" />
-      <rect x="45" y="82" width="30" height="22" rx="5" fill="#ffb020" stroke="#20242e" strokeWidth="4" />
-      <circle cx="60" cy="91" r="3.2" fill="#20242e" />
-      <rect x="58.4" y="91" width="3.2" height="6" rx="1.6" fill="#20242e" />
-      {mood === "focus" ? (
-        <>
-          <path d="M40 70 l10 4 M80 70 l-10 4" stroke="#20242e" strokeWidth="4" strokeLinecap="round" />
-          <circle cx="46" cy="76" r="3.4" fill="#20242e" />
-          <circle cx="74" cy="76" r="3.4" fill="#20242e" />
-        </>
-      ) : (
-        <>
-          <circle cx="46" cy="72" r="4" fill="#20242e" />
-          <circle cx="74" cy="72" r="4" fill="#20242e" />
-          <path d="M52 82 q8 7 16 0" stroke="#20242e" strokeWidth="4" strokeLinecap="round" fill="none" />
-          <ellipse cx="34" cy="80" rx="5" ry="3.4" fill="#ff9d9d" opacity="0.85" />
-          <ellipse cx="86" cy="80" rx="5" ry="3.4" fill="#ff9d9d" opacity="0.85" />
-        </>
-      )}
-    </svg>
-  );
-}
-
 export function Icon({ name, size = 20 }: { name: string; size?: number }) {
   const paths: Record<string, ReactNode> = {
     play: <path d="M7 4.5v15l13-7.5-13-7.5z" fill="currentColor" stroke="none" />,
@@ -185,7 +151,7 @@ export function PomodoroTimer({ courseId, lessonId }: { courseId?: string; lesso
   return (
     <div className="card p-5">
       <div className="flex items-center gap-3">
-        <Mascot size={52} mood={running ? "focus" : "happy"} />
+        <img src="/logo-lockin.png" alt="" className="h-9 w-auto ring-1 ring-white/15" />
         <div>
           <p className="font-display text-lg font-extrabold leading-tight">Session focus</p>
         </div>
@@ -324,9 +290,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   };
 
   const styles: Record<ToastKind, { cls: string; icon: ReactNode }> = {
-    success: { cls: "border-lock bg-lock-deep text-white", icon: <Icon name="check" size={18} /> },
-    error: { cls: "border-berry bg-berry-dark text-white", icon: <span className="font-display text-lg font-black leading-none">!</span> },
-    info: { cls: "border-ink/20 bg-sun text-ink", icon: <Icon name="clock" size={18} /> },
+    success: { cls: "border-white bg-white text-black", icon: <Icon name="check" size={18} /> },
+    error: { cls: "border-[#FF0421] bg-[#FF0421] text-white", icon: <span className="font-display text-lg font-black leading-none">!</span> },
+    info: { cls: "border-white/15 bg-[#26262E] text-white", icon: <Icon name="clock" size={18} /> },
   };
 
   return (
@@ -363,9 +329,9 @@ export function ErrorBanner({ message }: { message: string }) {
 export function StatusChip({ status }: { status: string }) {
   const map: Record<string, { label: string; cls: string }> = {
     created: { label: "À traiter", cls: "bg-ink/10 text-ink/80" },
-    processing: { label: "En cours", cls: "bg-sun/30 text-ink" },
-    ready: { label: "Prêt", cls: "bg-lock/20 text-lock-deep" },
-    partial: { label: "Presque prêt", cls: "bg-sun/30 text-ink" },
+    processing: { label: "En cours", cls: "bg-lock/20 text-lock-deep" },
+    ready: { label: "Prêt", cls: "bg-white text-black" },
+    partial: { label: "Presque prêt", cls: "bg-white/10 text-ink" },
     failed: { label: "À réessayer", cls: "bg-berry/25 text-berry-dark" },
     pending: { label: "En attente", cls: "bg-ink/10 text-ink/80" },
   };
