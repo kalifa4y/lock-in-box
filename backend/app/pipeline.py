@@ -290,7 +290,7 @@ def _describe_frames(frames: list[dict], context_segments: list[dict], course_id
 
 # ---------------------------------------------------------------- YouTube
 
-def _process_youtube_part(course: dict, part: dict, cdir: Path, streams: dict | None, state: dict) -> None:
+def _process_youtube_part(course: dict, part: dict, cdir: Path) -> None:
     course_id, part_id = course["id"], part["id"]
     start, end = float(part["start_sec"]), float(part["end_sec"])
     _set_part(part_id, status="processing", error=None)
@@ -323,7 +323,12 @@ def _process_youtube_part(course: dict, part: dict, cdir: Path, streams: dict | 
 
     frames: list[dict] = []
     clips: list[dict] = []
-    if streams and streams.get("video"):
+    video_url: str | None = None
+    try:
+        video_url = media.best_video_stream_url(course["source_url"])
+    except Exception as exc:
+        _log(course_id, part_id, f"Flux vidéo indisponible, captures/clips ignorés : {exc}", "warn")
+    if video_url:
         frame_dir = cdir / "assets" / "frames"
         clip_dir = cdir / "assets" / "clips"
         times: list[float] = [start]
@@ -334,7 +339,7 @@ def _process_youtube_part(course: dict, part: dict, cdir: Path, streams: dict | 
         for n, at in enumerate(times):
             dest = frame_dir / f"p{part['idx']}_f{n}.jpg"
             try:
-                media.extract_frame(streams["video"], at, dest)
+                media.extract_frame(video_url, at, dest)
                 frames.append({"path": str(dest), "name": dest.name, "at_sec": at,
                                "url": f"/api/courses/{course_id}/assets/{dest.name}"})
             except Exception as exc:
@@ -343,13 +348,11 @@ def _process_youtube_part(course: dict, part: dict, cdir: Path, streams: dict | 
         for n, at in enumerate(media.find_cue_moments(segments, start, end)):
             dest = clip_dir / f"p{part['idx']}_c{n}.mp4"
             try:
-                media.extract_clip(streams["video"], streams.get("audio"), at, 18, dest)
+                media.extract_clip(video_url, at, 18, dest, audio_src=audio_path)
                 clips.append({"path": str(dest), "name": dest.name, "at_sec": at,
                               "url": f"/api/courses/{course_id}/assets/{dest.name}"})
             except Exception as exc:
                 _log(course_id, part_id, f"Clip @{_fmt_ts(at)} impossible : {exc}", "warn")
-    else:
-        _log(course_id, part_id, "Flux vidéo direct indisponible : captures et clips ignorés pour cette partie.", "warn")
 
     ref_segments = []
     for s in segments:
@@ -423,14 +426,8 @@ def process_course(course_id: str) -> None:
         with store.connect() as conn:
             parts = [dict(r) for r in conn.execute(
                 "SELECT * FROM parts WHERE course_id=? ORDER BY idx", (course_id,)).fetchall()]
-        streams = None
         pages: list[dict] = []
-        if course["kind"] == "youtube":
-            try:
-                streams = media.direct_stream_urls(course["source_url"])
-            except Exception as exc:
-                _log(course_id, None, f"Flux directs indisponibles : {exc}", "warn")
-        elif course["kind"] == "pdf":
+        if course["kind"] == "pdf":
             pages = json.loads((cdir / "pages.json").read_text(encoding="utf-8"))
         ready = 0
         for part in parts:
@@ -439,7 +436,7 @@ def process_course(course_id: str) -> None:
                 continue
             try:
                 if course["kind"] == "youtube":
-                    _process_youtube_part(course, part, cdir, streams, {})
+                    _process_youtube_part(course, part, cdir)
                 else:
                     _process_pdf_part(course, part, cdir, pages)
                 ready += 1

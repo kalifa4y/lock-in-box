@@ -22,10 +22,52 @@ class MediaError(RuntimeError):
 
 # ---------------------------------------------------------------- YouTube
 
+_impersonate_cache: dict = {"probed": False, "value": None}
+
+
+def _impersonate_target():
+    """Browser impersonation target if this yt-dlp/curl_cffi combo supports it."""
+    if _impersonate_cache["probed"]:
+        return _impersonate_cache["value"]
+    _impersonate_cache["probed"] = True
+    candidates = []
+    try:
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+
+        candidates.append(ImpersonateTarget(client="chrome", os="windows"))
+    except Exception:
+        pass
+    candidates += ["chrome", True]
+    import yt_dlp
+
+    for cand in candidates:
+        try:
+            yt_dlp.YoutubeDL({"quiet": True, "impersonate": cand})
+            _impersonate_cache["value"] = cand
+            return cand
+        except Exception:
+            continue
+    return None
+
+
 def _ydl(opts_extra: dict | None = None):
     import yt_dlp
 
-    opts = {"quiet": True, "no_warnings": True, "noplaylist": True}
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "retries": 10,
+        "fragment_retries": 10,
+        "js_runtimes": {"deno": {}, "node": {}},
+        "http_headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36",
+            "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
+        },
+    }
+    target = _impersonate_target()
+    if target is not None:
+        opts["impersonate"] = target
     if opts_extra:
         opts.update(opts_extra)
     return yt_dlp.YoutubeDL(opts)
@@ -154,21 +196,27 @@ def download_audio(url: str, dest_dir: Path, log_cb=None) -> Path:
     return files[0]
 
 
-def direct_stream_urls(url: str) -> dict:
-    """Best <=720p video-only and best audio URLs, for ffmpeg frame/clip grabs."""
+def best_video_stream_url(url: str) -> str | None:
+    """Best <=720p video stream URL for ffmpeg grabs.
+
+    HLS (m3u8_native) playlists are preferred: ffmpeg can seek them
+    efficiently and they proved more reliable than signed https URLs,
+    which intermittently return 403.
+    """
     info = video_info(url)
     fmts = info.get("formats") or []
-    videos = [
+    cands = [
         f for f in fmts
         if f.get("vcodec") not in (None, "none") and f.get("height") and int(f["height"]) <= 720 and f.get("url")
     ]
-    videos.sort(key=lambda f: (int(f.get("height") or 0), f.get("ext") == "mp4"), reverse=True)
-    audios = [f for f in fmts if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none") and f.get("url")]
-    audios.sort(key=lambda f: f.get("abr") or 0, reverse=True)
-    return {
-        "video": videos[0]["url"] if videos else None,
-        "audio": audios[0]["url"] if audios else None,
-    }
+    if not cands:
+        return None
+    cands.sort(key=lambda f: (
+        0 if (f.get("protocol") or "") == "m3u8_native" else 1,
+        -int(f.get("height") or 0),
+        0 if (f.get("ext") or "") == "mp4" else 1,
+    ))
+    return cands[0]["url"]
 
 
 # ---------------------------------------------------------------- captions
@@ -244,25 +292,23 @@ def ffprobe_duration(path: Path) -> float:
         return 0.0
 
 
-def extract_frame(video_url: str, at_sec: float, dest: Path) -> Path:
+def extract_frame(src: Path | str, at_sec: float, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    _run(["ffmpeg", "-y", "-v", "error", "-ss", str(at_sec), "-i", video_url,
-          "-frames:v", "1", "-vf", "scale=1280:-1", "-q:v", "3", str(dest)])
+    _run(["ffmpeg", "-y", "-v", "error", "-ss", str(at_sec), "-i", str(src),
+          "-frames:v", "1", "-vf", "scale=min(1280\\,iw):-1", "-q:v", "3", str(dest)])
     return dest
 
 
-def extract_clip(video_url: str, audio_url: str | None, start: float, dur: float, dest: Path) -> Path:
+def extract_clip(src: Path | str, start: float, dur: float, dest: Path, audio_src: Path | None = None) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    inputs = ["-ss", str(start), "-i", video_url]
-    maps = ["-map", "0:v:0"]
-    if audio_url:
-        inputs += ["-ss", str(start), "-i", audio_url]
-        maps += ["-map", "1:a:0"]
+    inputs = ["-ss", str(start), "-i", str(src)]
+    maps: list[str] = []
+    if audio_src is not None and Path(audio_src).exists():
+        inputs += ["-ss", str(start), "-i", str(audio_src)]
+        maps = ["-map", "0:v:0", "-map", "1:a:0"]
     _run(["ffmpeg", "-y", "-v", "error", *inputs, *maps, "-t", str(dur),
-          "-vf", "scale=854:-1", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
-          "-c:a", "aac" if audio_url else "none", str(dest)] if audio_url else
-         ["ffmpeg", "-y", "-v", "error", *inputs, *maps, "-t", str(dur),
-          "-vf", "scale=854:-1", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", str(dest)])
+          "-vf", "scale=min(854\\,iw):-1", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+          "-c:a", "aac", str(dest)])
     return dest
 
 
@@ -294,9 +340,42 @@ def _whisper_model_name() -> str:
     return os.environ.get("LOCKINBOX_WHISPER_MODEL", "large-v3-turbo")
 
 
+def _read_wav_float32(path: Path):
+    """Read a wav slice as float32 mono samples (stdlib wave only).
+
+    Avoids faster-whisper's PyAV audio loader, whose API changed in recent
+    PyAV versions (metadata_errors kwarg removed).
+    """
+    import wave
+
+    import numpy as np
+
+    with wave.open(str(path), "rb") as wf:
+        if wf.getsampwidth() != 2:
+            raise MediaError(f"Segment audio inattendu (échantillons {wf.getsampwidth()*8} bits).")
+        frames = wf.readframes(wf.getnframes())
+        channels = wf.getnchannels()
+    audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    if channels > 1:
+        audio = audio.reshape(-1, channels).mean(axis=1)
+    return audio
+
+
+def _openai_whisper_transcribe(wav_path: Path, name: str, language: str | None) -> list[dict]:
+    import whisper  # openai-whisper fallback engine
+
+    key = ("ow", name)
+    if key not in _whisper_model_cache:
+        _whisper_model_cache[key] = whisper.load_model(name if name != "large-v3-turbo" else "turbo")
+    result = _whisper_model_cache[key].transcribe(str(wav_path), language=language)
+    return [{"start": float(s["start"]), "end": float(s["end"]), "text": s["text"].strip()}
+            for s in result.get("segments", []) if s["text"].strip()]
+
+
 def transcribe_slice(wav_path: Path, language: str | None = None) -> list[dict]:
     """Transcribe one wav slice. Returns [{start,end,text}] relative to the slice."""
     name = _whisper_model_name()
+    errors: list[str] = []
     try:
         from faster_whisper import WhisperModel
 
@@ -307,17 +386,26 @@ def transcribe_slice(wav_path: Path, language: str | None = None) -> list[dict]:
             except Exception:
                 _whisper_model_cache[key] = WhisperModel(name, device="cpu", compute_type="int8")
         model = _whisper_model_cache[key]
-        segs, _info = model.transcribe(str(wav_path), language=language)
-        return [{"start": float(s.start), "end": float(s.end), "text": s.text.strip()} for s in segs if s.text.strip()]
-    except ImportError:
-        import whisper  # openai-whisper, already installed on this machine
-
-        key = ("ow", name)
-        if key not in _whisper_model_cache:
-            _whisper_model_cache[key] = whisper.load_model(name if name != "large-v3-turbo" else "turbo")
-        result = _whisper_model_cache[key].transcribe(str(wav_path), language=language)
-        return [{"start": float(s["start"]), "end": float(s["end"]), "text": s["text"].strip()}
-                for s in result.get("segments", []) if s["text"].strip()]
+        audio = _read_wav_float32(wav_path)
+        try:
+            segs, _info = model.transcribe(audio, language=language, vad_filter=False)
+            segments = list(segs)
+        except Exception:
+            # CUDA runtime may be missing (e.g. cublas64_12.dll) — the model
+            # constructor succeeds lazily, inference is what fails. Retry on CPU.
+            _whisper_model_cache.pop(key, None)
+            cpu_model = WhisperModel(name, device="cpu", compute_type="int8")
+            _whisper_model_cache[key] = cpu_model
+            segs, _info = cpu_model.transcribe(audio, language=language, vad_filter=False)
+            segments = list(segs)
+        return [{"start": float(s.start), "end": float(s.end), "text": s.text.strip()} for s in segments if s.text.strip()]
+    except Exception as exc:  # fall back to openai-whisper below
+        errors.append(f"faster-whisper: {exc}")
+    try:
+        return _openai_whisper_transcribe(wav_path, name, language)
+    except Exception as exc:
+        errors.append(f"openai-whisper: {exc}")
+    raise MediaError("Whisper indisponible. " + " | ".join(errors))
 
 
 def _bucket_text(segments: list[dict], offset: float, w_start: float, w_end: float) -> str:

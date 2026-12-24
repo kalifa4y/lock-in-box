@@ -70,7 +70,10 @@ DEFAULT_ROLES = {
     "structuring": "failover",
     "synthesis": "failover",
     "tutor": "failover",
-    "vision": "omniroute-vision",
+    # OmniRoute's vision upstream currently fails (expired kilocode auth in
+    # the user's dashboard) and the failover gateway cannot route vision;
+    # FreeLLMAPI direct (auto) describes frames reliably.
+    "vision": "freellmapi",
 }
 
 
@@ -102,7 +105,10 @@ def _normalize_config(cfg: dict) -> tuple[dict, bool]:
     roles = dict(cfg.get("roles") or {})
     valid_ids = {ep["id"] for ep in ordered}
     for role, fallback in DEFAULT_ROLES.items():
-        if roles.get(role) in REMOVED_ENDPOINT_IDS or roles.get(role) not in valid_ids:
+        if role == "vision" and roles.get(role) == "omniroute-vision":
+            roles[role] = fallback
+            changed = True
+        elif roles.get(role) in REMOVED_ENDPOINT_IDS or roles.get(role) not in valid_ids:
             roles[role] = fallback
             changed = True
     return {"endpoints": ordered, "roles": roles}, changed

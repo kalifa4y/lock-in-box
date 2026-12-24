@@ -614,7 +614,7 @@ def _download_whisper(model: str) -> None:
             from faster_whisper import WhisperModel
 
             WhisperModel(model, device="cpu", compute_type="int8")
-        except ImportError:
+        except Exception:
             import whisper
 
             whisper.load_model(model if model != "large-v3-turbo" else "turbo")
