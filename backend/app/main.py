@@ -589,19 +589,16 @@ def _provider_statuses() -> list[dict]:
 
 @app.get("/api/models/status")
 def models_status():
-    hf_hub = Path.home() / ".cache" / "huggingface" / "hub"
-    whisper_cache = Path.home() / ".cache" / "whisper"
-    model_cached = bool(
-        (hf_hub.exists() and any(p.name.startswith("models--Systran--faster-whisper") for p in hf_hub.glob("models--*")))
-        or (whisper_cache.exists() and any(whisper_cache.glob("*.pt")))
-    )
+    ws = media.whisper_status()
     return {
         "providers": _provider_statuses(),
         "transcription": {
-            "ready": importlib.util.find_spec("faster_whisper") is not None or importlib.util.find_spec("whisper") is not None,
+            "ready": bool(ws["crisper"].get("available") or ws["faster_local"]),
             "tools_ok": bool(shutil.which("ffmpeg")) and importlib.util.find_spec("yt_dlp") is not None,
-            "model_cached": model_cached,
+            "model_cached": bool(ws["crisper"].get("available") or ws["faster_local"]),
             "configured_model": os.environ.get("LOCKINBOX_WHISPER_MODEL", "large-v3-turbo"),
+            "crisper": ws["crisper"],
+            "faster_local": ws["faster_local"],
         },
         "whisper_download": _whisper_download_state,
     }

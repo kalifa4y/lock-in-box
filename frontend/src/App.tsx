@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtDuration } from "./api";
-import { ErrorBanner, Icon, Mascot, StatusChip } from "./components";
+import { ErrorBanner, Icon, Mascot, Spinner, StatusChip, ToastProvider, useToast } from "./components";
 import LessonView from "./LessonView";
 
 type View =
@@ -19,6 +19,14 @@ const LANGS = [
 const INTEGRATED = new Set(["failover", "omniroute", "omniroute-vision", "freellmapi"]);
 
 export default function App() {
+  return (
+    <ToastProvider>
+      <Shell />
+    </ToastProvider>
+  );
+}
+
+function Shell() {
   const [view, setView] = useState<View>({ name: "home" });
   return (
     <div className="min-h-screen">
@@ -66,6 +74,7 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
   const [preview, setPreview] = useState<any>(null);
   const [busy, setBusy] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
+  const toast = useToast();
 
   const load = useCallback(async () => {
     try { setCourses(await api.listCourses()); } catch (e: any) { setError(e.message); }
@@ -76,7 +85,7 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
   const doPreview = async () => {
     setBusy("preview"); setError(""); setPreview(null);
     try { setPreview(await api.previewYoutube(url.trim())); }
-    catch (e: any) { setError(e.message); }
+    catch (e: any) { setError(e.message); toast.error(e.message); }
     finally { setBusy(""); }
   };
 
@@ -84,8 +93,9 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
     setBusy("create"); setError("");
     try {
       const course = await api.createYoutube({ url: url.trim(), target_days: days ? Number(days) : null, language, auto_process: true });
+      toast.success("Cours créé — traitement lancé.");
       onOpenCourse(course.id);
-    } catch (e: any) { setError(e.message); }
+    } catch (e: any) { setError(e.message); toast.error(e.message); }
     finally { setBusy(""); }
   };
 
@@ -95,8 +105,9 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
     setBusy("pdf"); setError("");
     try {
       const course = await api.createPdf(file, days ? Number(days) : undefined, language);
+      toast.success("Cours PDF créé.");
       onOpenCourse(course.id);
-    } catch (e: any) { setError(e.message); }
+    } catch (e: any) { setError(e.message); toast.error(e.message); }
     finally { setBusy(""); }
   };
 
@@ -138,9 +149,9 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
           )}
 
           <div className="mt-5 flex gap-2.5">
-            <button className="btn-white flex-1" disabled={!url.trim() || busy !== ""} onClick={doPreview}>{busy === "preview" ? "…" : "Vérifier"}</button>
+            <button className="btn-white flex-1" disabled={!url.trim() || busy !== ""} onClick={doPreview}>{busy === "preview" ? <Spinner size={18} /> : null} Vérifier</button>
             <button className="btn-green flex-[2]" disabled={!url.trim() || busy !== ""} onClick={createFromYoutube}>
-              <Icon name="play" size={18} /> Transformer
+              {busy === "create" ? <Spinner size={18} /> : <Icon name="play" size={18} />} {busy === "create" ? "Création…" : "Transformer"}
             </button>
           </div>
 
@@ -149,7 +160,7 @@ function HomeView({ onOpenCourse }: { onOpenCourse: (id: string) => void }) {
           </div>
           <input ref={fileRef} type="file" accept="application/pdf" aria-label="Fichier PDF" className="field file:mr-3 file:rounded-lg file:border-0 file:bg-lock file:px-3 file:py-1.5 file:font-display file:font-bold file:text-white" />
           <button className="btn-sun mt-3 w-full" disabled={busy !== ""} onClick={createFromPdf}>
-            <Icon name="upload" size={18} /> {busy === "pdf" ? "…" : "Transformer le PDF"}
+            {busy === "pdf" ? <Spinner size={18} /> : <Icon name="upload" size={18} />} {busy === "pdf" ? "Lecture…" : "Transformer le PDF"}
           </button>
         </div>
       </section>
@@ -199,6 +210,10 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
   const [targetDays, setTargetDays] = useState("");
   const [dailyMinutes, setDailyMinutes] = useState("");
   const [saved, setSaved] = useState(false);
+  const [launching, setLaunching] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const toast = useToast();
+  const prevStatus = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -217,31 +232,49 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
     return () => window.clearInterval(t);
   }, [course?.status, load]);
 
+  useEffect(() => {
+    const prev = prevStatus.current;
+    const cur = course?.status as string | undefined;
+    if (prev === "processing" && cur && cur !== "processing") {
+      if (cur === "ready") toast.success("Traitement terminé — cours prêt.");
+      else if (cur === "partial") toast.info("Traitement partiel — voir le journal.");
+      else if (cur === "failed") toast.error(course?.error ? `Échec : ${course.error}` : "Le traitement a échoué — voir le journal.");
+    }
+    if (cur) prevStatus.current = cur;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [course?.status]);
+
   const launch = async () => {
     setError("");
-    try { await api.processCourse(courseId); await load(); }
-    catch (e: any) { setError(e.message); }
+    setLaunching(true);
+    try {
+      await api.processCourse(courseId);
+      toast.info("Traitement lancé — tu peux suivre le journal ci-dessous.");
+      await load();
+    } catch (e: any) { setError(e.message); toast.error(e.message); }
+    finally { setLaunching(false); }
   };
 
   const savePlan = async () => {
-    setError(""); setSaved(false);
+    setError(""); setSaved(false); setSaving(true);
     try {
       await api.updatePlan(courseId, { target_days: targetDays ? Number(targetDays) : null, daily_minutes: dailyMinutes ? Number(dailyMinutes) : null });
-      setSaved(true); await load();
-    } catch (e: any) { setError(e.message); }
+      setSaved(true); toast.success("Planning recalculé."); await load();
+    } catch (e: any) { setError(e.message); toast.error(e.message); }
+    finally { setSaving(false); }
   };
 
   const remove = async () => {
     if (!window.confirm("Supprimer ce cours et ses fichiers ? Irréversible.")) return;
-    try { await api.deleteCourse(courseId); onBack(); }
-    catch (e: any) { setError(e.message); }
+    try { await api.deleteCourse(courseId); toast.info("Cours supprimé."); onBack(); }
+    catch (e: any) { setError(e.message); toast.error(e.message); }
   };
 
   if (!course) {
     return (
       <div className="mx-auto max-w-3xl px-4 py-16 text-center">
         <ErrorBanner message={error} />
-        {!error && <p className="font-display text-xl font-bold text-ink/60">Chargement…</p>}
+        {!error && <p className="flex items-center justify-center gap-3 font-display text-xl font-bold text-ink/60"><Spinner size={26} /> Chargement…</p>}
         <button className="btn-white mt-6" onClick={onBack}><Icon name="back" /> Retour</button>
       </div>
     );
@@ -286,16 +319,19 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
             <div className="h-full rounded-full bg-lock transition-all" style={{ width: `${pct}%` }} />
           </div>
           <p className="mt-1.5 text-sm font-semibold text-ink/55">{parts.filter((p) => p.status === "ready").length}/{parts.length} parties prêtes</p>
+          {course.status === "processing" && (
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-ink/10" aria-label="Traitement en cours"><div className="h-full w-1/3 animate-pulse rounded-full bg-sun" /></div>
+          )}
         </div>
         {course.status !== "processing" ? (
-          <button className="btn-green" onClick={launch}><Icon name="play" size={18} /> {lessons.length ? "Continuer le traitement" : "Traiter"}</button>
+          <button className="btn-green" disabled={launching} onClick={launch}>{launching ? <Spinner size={18} /> : <Icon name="play" size={18} />} {launching ? "Lancement…" : lessons.length ? "Continuer le traitement" : "Traiter"}</button>
         ) : (
-          <span className="inline-flex items-center gap-2 rounded-2xl bg-sun/25 px-4 py-3 font-display font-extrabold"><Icon name="refresh" size={18} /> Traitement…</span>
+          <span className="inline-flex items-center gap-2 rounded-2xl bg-sun/25 px-4 py-3 font-display font-extrabold"><Spinner size={20} /> Traitement en cours…</span>
         )}
       </div>
 
       {course.status === "processing" && (
-        <details className="card mt-4 p-4">
+        <details className="card mt-4 p-4" open>
           <summary className="cursor-pointer font-display font-extrabold">Journal</summary>
           <ol className="mt-2 max-h-52 space-y-1 overflow-auto rounded-2xl bg-ink/[0.04] p-3 font-mono text-[13px]">
             {(course.logs || []).slice(-40).map((line: any, i: number) => (
@@ -334,7 +370,7 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
             <input id="plan-days" className="field mt-1.5" type="number" min={1} max={365} value={targetDays} onChange={(e) => setTargetDays(e.target.value)} placeholder="30" />
             <label className="mt-4 block text-sm font-extrabold uppercase tracking-wide text-ink/60" htmlFor="plan-min">Min / jour</label>
             <input id="plan-min" className="field mt-1.5" type="number" min={10} max={480} value={dailyMinutes} onChange={(e) => setDailyMinutes(e.target.value)} placeholder="Auto" />
-            <button className="btn-green mt-4 w-full" onClick={savePlan}>Recalculer</button>
+            <button className="btn-green mt-4 w-full" disabled={saving} onClick={savePlan}>{saving ? <Spinner size={18} /> : null} Recalculer</button>
             {saved && <p className="pop-in mt-2 font-display font-bold text-lock-deep">Enregistré.</p>}
           </section>
 
@@ -402,6 +438,7 @@ function SettingsView() {
   const [tests, setTests] = useState<Record<string, string>>({});
   const [whisperModel, setWhisperModel] = useState("large-v3-turbo");
   const [dlState, setDlState] = useState<any>(null);
+  const toast = useToast();
 
   const load = useCallback(async () => {
     try {
@@ -417,6 +454,8 @@ function SettingsView() {
     const t = window.setInterval(async () => {
       const s = await api.whisperDownloadStatus().catch(() => null);
       if (s) setDlState(s);
+      if (s && s.state === "ready") toast.success("Modèle Whisper téléchargé.");
+      if (s && s.state === "failed") toast.error(s.message || "Échec du téléchargement du modèle.");
       if (s && s.state !== "downloading") load();
     }, 3000);
     return () => window.clearInterval(t);
@@ -442,8 +481,8 @@ function SettingsView() {
 
   const save = async () => {
     setError(""); setMsg("");
-    try { setConfig(await api.putProviders(config)); setMsg("Enregistré."); }
-    catch (e: any) { setError(e.message); }
+    try { setConfig(await api.putProviders(config)); setMsg("Enregistré."); toast.success("Réglages enregistrés."); }
+    catch (e: any) { setError(e.message); toast.error(e.message); }
   };
 
   const test = async (id: string) => {
@@ -451,13 +490,14 @@ function SettingsView() {
     try {
       const res = await api.testProvider(id);
       setTests((t) => ({ ...t, [id]: res.ok ? `OK · ${res.latency_ms} ms` : `Échec · ${res.message}` }));
-    } catch (e: any) { setTests((t) => ({ ...t, [id]: e.message })); }
+      if (res.ok) toast.success("Connexion OK."); else toast.error(`Connexion échouée : ${res.message}`);
+    } catch (e: any) { setTests((t) => ({ ...t, [id]: e.message })); toast.error(e.message); }
   };
 
   const downloadWhisper = async () => {
     setError("");
-    try { setDlState(await api.whisperDownload(whisperModel)); }
-    catch (e: any) { setError(e.message); }
+    try { setDlState(await api.whisperDownload(whisperModel)); toast.info("Téléchargement du modèle lancé…"); }
+    catch (e: any) { setError(e.message); toast.error(e.message); }
   };
 
   const tr = status?.transcription || {};
@@ -521,19 +561,29 @@ function SettingsView() {
       <section className="card mt-6 flex flex-wrap items-center gap-3 p-5" aria-label="Transcription">
         <div className="min-w-[200px] flex-1">
           <h2 className="font-display text-xl font-extrabold">Transcription</h2>
-          <p className="text-sm font-semibold text-ink/60">
-            Whisper {tr.ready ? "installé" : "absent"} · ffmpeg/yt-dlp {tr.tools_ok ? "OK" : "incomplet"} · modèle {tr.model_cached ? "détecté" : "à télécharger"}
-          </p>
+          {tr.crisper?.available ? (
+            <p className="text-sm font-semibold text-ink/60">
+              CrisperWhisper turbo local détecté ({tr.crisper.size_gb} Go) — aucun téléchargement.
+            </p>
+          ) : (
+            <p className="text-sm font-semibold text-ink/60">
+              Whisper {tr.ready ? "installé" : "absent"} · ffmpeg/yt-dlp {tr.tools_ok ? "OK" : "incomplet"} · modèle {tr.model_cached ? "local détecté" : "à télécharger"}
+            </p>
+          )}
         </div>
-        <label className="sr-only" htmlFor="whisper-size">Taille du modèle Whisper</label>
-        <select id="whisper-size" className="field !w-auto !py-2" value={whisperModel} onChange={(e) => setWhisperModel(e.target.value)}>
-          <option value="large-v3-turbo">large-v3-turbo</option>
-          <option value="medium">medium</option>
-          <option value="small">small</option>
-        </select>
-        <button className="btn-green !py-2.5" disabled={dlState?.state === "downloading"} onClick={downloadWhisper}>
-          {dlState?.state === "downloading" ? "Téléchargement…" : "Télécharger"}
-        </button>
+        {!tr.crisper?.available && (
+          <>
+            <label className="sr-only" htmlFor="whisper-size">Taille du modèle Whisper</label>
+            <select id="whisper-size" className="field !w-auto !py-2" value={whisperModel} onChange={(e) => setWhisperModel(e.target.value)}>
+              <option value="large-v3-turbo">large-v3-turbo</option>
+              <option value="medium">medium</option>
+              <option value="small">small</option>
+            </select>
+            <button className="btn-green !py-2.5" disabled={dlState?.state === "downloading"} onClick={downloadWhisper}>
+              {dlState?.state === "downloading" ? <Spinner size={18} /> : null} {dlState?.state === "downloading" ? "Téléchargement…" : "Télécharger"}
+            </button>
+          </>
+        )}
         {dlState?.message && <p className="w-full text-sm font-bold text-ink/70">{dlState.message}</p>}
       </section>
     </div>

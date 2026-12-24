@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 
 /** Lock-in Box mascot: an original little cardboard box with a padlock. */
@@ -63,6 +63,7 @@ export function Icon({ name, size = 20 }: { name: string; size?: number }) {
 }
 
 export function PomodoroTimer({ courseId, lessonId }: { courseId?: string; lessonId?: string }) {
+  const toast = useToast();
   const durations = [15, 25, 50];
   const [preset, setPreset] = useState(25);
   const [left, setLeft] = useState(25 * 60);
@@ -97,8 +98,9 @@ export function PomodoroTimer({ courseId, lessonId }: { courseId?: string; lesso
   const record = async (completed: boolean) => {
     try {
       await api.recordPomodoro({ course_id: courseId, lesson_id: lessonId, minutes: preset, completed });
+      if (completed) toast.success("Session enregistrée.");
     } catch {
-      /* le compteur reste utilisable même si l'enregistrement échoue */
+      if (completed) toast.error("Session non enregistrée (serveur injoignable).");
     }
     if (completed) {
       setRunning(false);
@@ -156,6 +158,66 @@ export function PomodoroTimer({ courseId, lessonId }: { courseId?: string; lesso
         </div>
       )}
     </div>
+  );
+}
+
+export function Spinner({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className="animate-spin shrink-0" aria-label="Chargement">
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
+      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+type ToastKind = "success" | "error" | "info";
+type ToastItem = { id: number; kind: ToastKind; message: string };
+const ToastCtx = createContext<{ push: (kind: ToastKind, message: string) => void; success: (m: string) => void; error: (m: string) => void; info: (m: string) => void }>({
+  push: () => {},
+  success: () => {},
+  error: () => {},
+  info: () => {},
+});
+
+export const useToast = () => useContext(ToastCtx);
+
+/** Top-center toasts: appear in the middle of the screen, never at the sides. */
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const idRef = useRef(0);
+
+  const push = useCallback((kind: ToastKind, message: string) => {
+    const id = ++idRef.current;
+    setToasts((t) => [...t, { id, kind, message }]);
+    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 5000);
+  }, []);
+
+  const value = {
+    push,
+    success: (m: string) => push("success", m),
+    error: (m: string) => push("error", m),
+    info: (m: string) => push("info", m),
+  };
+
+  const styles: Record<ToastKind, { cls: string; icon: ReactNode }> = {
+    success: { cls: "border-lock bg-lock text-white", icon: <Icon name="check" size={18} /> },
+    error: { cls: "border-berry bg-berry text-white", icon: <span className="font-display text-lg font-black leading-none">!</span> },
+    info: { cls: "border-sun bg-sun text-ink", icon: <Icon name="clock" size={18} /> },
+  };
+
+  return (
+    <ToastCtx.Provider value={value}>
+      {children}
+      <div className="pointer-events-none fixed inset-x-0 top-4 z-[100] flex flex-col items-center gap-2 px-4" aria-live="polite">
+        {toasts.map((toast) => (
+          <div key={toast.id} className={`pop-in pointer-events-auto flex w-full max-w-md items-center gap-3 rounded-2xl border-b-4 px-4 py-3 shadow-card ${styles[toast.kind].cls}`} role="status">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/25">{styles[toast.kind].icon}</span>
+            <p className="min-w-0 flex-1 whitespace-pre-line font-display font-extrabold leading-snug">{toast.message}</p>
+            <button className="shrink-0 rounded-lg px-2 py-1 font-black opacity-80 hover:opacity-100" onClick={() => setToasts((t) => t.filter((x) => x.id !== toast.id))} aria-label="Fermer la notification">×</button>
+          </div>
+        ))}
+      </div>
+    </ToastCtx.Provider>
   );
 }
 

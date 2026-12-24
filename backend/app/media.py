@@ -3,6 +3,7 @@ ffmpeg frames/clips, and PDF text/image extraction."""
 from __future__ import annotations
 
 import difflib
+import json
 import os
 import re
 import subprocess
@@ -362,50 +363,170 @@ def _read_wav_float32(path: Path):
 
 
 def _openai_whisper_transcribe(wav_path: Path, name: str, language: str | None) -> list[dict]:
-    import whisper  # openai-whisper fallback engine
+    import whisper  # openai-whisper fallback engine (local weights only, never downloads)
 
     key = ("ow", name)
     if key not in _whisper_model_cache:
-        _whisper_model_cache[key] = whisper.load_model(name if name != "large-v3-turbo" else "turbo")
+        candidates = [
+            Path.home() / ".cache" / "whisper" / f"{name}.pt",
+            Path.home() / ".cache" / "whisper" / "turbo.pt" if name == "large-v3-turbo" else Path(),
+        ]
+        local = next((c for c in candidates if str(c) and c.exists()), None)
+        if local is None:
+            raise MediaError("poids openai-whisper absents en local (aucun téléchargement effectué)")
+        _whisper_model_cache[key] = whisper.load_model(str(local))
     result = _whisper_model_cache[key].transcribe(str(wav_path), language=language)
     return [{"start": float(s["start"]), "end": float(s["end"]), "text": s["text"].strip()}
             for s in result.get("segments", []) if s["text"].strip()]
 
 
+_crisper_cache: dict = {"probed": False, "value": None}
+
+
+def _crisper_setup() -> dict | None:
+    """Detect the already-installed CrisperWhisper setup (Oshun TextCut Studio).
+
+    Uses its venv python (torch CUDA) and the HuggingFace cache weights.
+    Returns None when not present. Never downloads anything.
+    """
+    if _crisper_cache["probed"]:
+        return _crisper_cache["value"]
+    _crisper_cache["probed"] = True
+    result = None
+    hub = Path.home() / ".cache" / "huggingface" / "hub"
+    model_id = os.environ.get("LOCKINBOX_CRISPER_MODEL_ID", "nyralabs/CrisperWhisper2.0_turbo")
+    org, repo = model_id.split("/", 1) if "/" in model_id else ("nyralabs", model_id)
+    snapshots = sorted((hub / f"models--{org}--{repo}").glob("snapshots/*/model.safetensors")) if hub.exists() else []
+    model_path = next((p for p in snapshots if p.stat().st_size > 100_000_000), None)
+    pythons: list[Path] = []
+    env_py = os.environ.get("LOCKINBOX_TEXTCUT_PYTHON")
+    if env_py:
+        pythons.append(Path(env_py))
+    scratch = Path.home() / ".gemini" / "antigravity" / "scratch"
+    if scratch.exists():
+        pythons += sorted(scratch.glob("*/backend/.venv/Scripts/python.exe"))
+    python_exe = next((p for p in pythons if p.exists()), None)
+    worker = Path(__file__).resolve().parents[2] / "scripts" / "crisper_worker.py"
+    if python_exe is not None and model_path is not None and worker.exists():
+        result = {
+            "python": str(python_exe),
+            "model_id": model_id,
+            "model_path": str(model_path),
+            "size_gb": round(model_path.stat().st_size / 1e9, 2),
+            "worker": str(worker),
+        }
+    _crisper_cache["value"] = result
+    return result
+
+
+def _faster_whisper_local(name: str) -> Path | None:
+    """Local faster-whisper snapshot dir for `name`, or None (never downloads)."""
+    env_path = os.environ.get("LOCKINBOX_WHISPER_MODEL_PATH")
+    if env_path and Path(env_path).exists():
+        return Path(env_path)
+    hub = Path.home() / ".cache" / "huggingface" / "hub"
+    if not hub.exists():
+        return None
+    for pattern in (
+        f"models--Systran--faster-whisper-{name}",
+        f"models--mobiuslabsgmbh--faster-whisper-{name}",
+    ):
+        for model_bin in sorted((hub / pattern).glob("snapshots/*/model.bin")):
+            if model_bin.stat().st_size > 10_000_000:
+                return model_bin.parent
+    return None
+
+
+def whisper_status() -> dict:
+    crisper = _crisper_setup()
+    faster_local = []
+    hub = Path.home() / ".cache" / "huggingface" / "hub"
+    if hub.exists():
+        for snap in sorted(hub.glob("models--*faster-whisper*")):
+            for model_bin in snap.glob("snapshots/*/model.bin"):
+                if model_bin.stat().st_size > 10_000_000:
+                    faster_local.append({"repo": snap.name, "size_gb": round(model_bin.stat().st_size / 1e9, 2)})
+    return {
+        "crisper": (
+            {"available": True, "model": crisper["model_id"], "size_gb": crisper["size_gb"], "python": crisper["python"]}
+            if crisper else {"available": False}
+        ),
+        "faster_local": faster_local,
+    }
+
+
+def _transcribe_crisper(wav_path: Path, language: str | None) -> list[dict]:
+    setup = _crisper_setup()
+    if setup is None:
+        raise MediaError("installation CrisperWhisper locale introuvable")
+    env = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+    try:
+        timeout = float(os.environ.get("LOCKINBOX_WHISPER_TIMEOUT", "1800"))
+    except ValueError:
+        timeout = 1800.0
+    proc = subprocess.run(
+        [setup["python"], setup["worker"], str(wav_path), setup["model_id"], language or "auto"],
+        capture_output=True, text=True, timeout=timeout, env=env,
+    )
+    if proc.returncode != 0:
+        raise MediaError(f"worker CrisperWhisper en échec : {(proc.stderr or '')[-400:]}")
+    lines = [l for l in (proc.stdout or "").splitlines() if l.strip()]
+    if not lines:
+        raise MediaError("worker CrisperWhisper : aucune sortie")
+    data = json.loads(lines[-1])
+    return [
+        {"start": float(s["start"]), "end": float(s["end"]), "text": str(s["text"]).strip()}
+        for s in data if str(s.get("text", "")).strip()
+    ]
+
+
 def transcribe_slice(wav_path: Path, language: str | None = None) -> list[dict]:
-    """Transcribe one wav slice. Returns [{start,end,text}] relative to the slice."""
+    """Transcribe one wav slice with already-installed local engines only.
+
+    Order: CrisperWhisper (TextCut Studio venv, GPU, cached weights),
+    then a local faster-whisper snapshot, then local openai-whisper weights.
+    Nothing is ever downloaded from here.
+    """
     name = _whisper_model_name()
     errors: list[str] = []
     try:
-        from faster_whisper import WhisperModel
-
-        key = ("fw", name)
-        if key not in _whisper_model_cache:
-            try:
-                _whisper_model_cache[key] = WhisperModel(name, device="cuda", compute_type="float16")
-            except Exception:
-                _whisper_model_cache[key] = WhisperModel(name, device="cpu", compute_type="int8")
-        model = _whisper_model_cache[key]
-        audio = _read_wav_float32(wav_path)
+        return _transcribe_crisper(wav_path, language)
+    except Exception as exc:
+        errors.append(f"crisper: {exc}")
+    local_fw = _faster_whisper_local(name)
+    if local_fw is not None:
         try:
-            segs, _info = model.transcribe(audio, language=language, vad_filter=False)
-            segments = list(segs)
-        except Exception:
-            # CUDA runtime may be missing (e.g. cublas64_12.dll) — the model
-            # constructor succeeds lazily, inference is what fails. Retry on CPU.
-            _whisper_model_cache.pop(key, None)
-            cpu_model = WhisperModel(name, device="cpu", compute_type="int8")
-            _whisper_model_cache[key] = cpu_model
-            segs, _info = cpu_model.transcribe(audio, language=language, vad_filter=False)
-            segments = list(segs)
-        return [{"start": float(s.start), "end": float(s.end), "text": s.text.strip()} for s in segments if s.text.strip()]
-    except Exception as exc:  # fall back to openai-whisper below
-        errors.append(f"faster-whisper: {exc}")
+            from faster_whisper import WhisperModel
+
+            key = ("fw", str(local_fw))
+            if key not in _whisper_model_cache:
+                try:
+                    _whisper_model_cache[key] = WhisperModel(str(local_fw), device="cuda", compute_type="float16")
+                except Exception:
+                    _whisper_model_cache[key] = WhisperModel(str(local_fw), device="cpu", compute_type="int8")
+            model = _whisper_model_cache[key]
+            audio = _read_wav_float32(wav_path)
+            try:
+                segs, _info = model.transcribe(audio, language=language, vad_filter=False)
+                segments = list(segs)
+            except Exception:
+                # CUDA runtime may be missing (e.g. cublas64_12.dll) — the model
+                # constructor succeeds lazily, inference is what fails. Retry on CPU.
+                _whisper_model_cache.pop(key, None)
+                cpu_model = WhisperModel(str(local_fw), device="cpu", compute_type="int8")
+                _whisper_model_cache[key] = cpu_model
+                segs, _info = cpu_model.transcribe(audio, language=language, vad_filter=False)
+                segments = list(segs)
+            return [{"start": float(s.start), "end": float(s.end), "text": s.text.strip()} for s in segments if s.text.strip()]
+        except Exception as exc:
+            errors.append(f"faster-whisper: {exc}")
+    else:
+        errors.append("faster-whisper: aucun modèle local complet (aucun téléchargement effectué)")
     try:
         return _openai_whisper_transcribe(wav_path, name, language)
     except Exception as exc:
         errors.append(f"openai-whisper: {exc}")
-    raise MediaError("Whisper indisponible. " + " | ".join(errors))
+    raise MediaError("Whisper local indisponible. " + " | ".join(errors))
 
 
 def _bucket_text(segments: list[dict], offset: float, w_start: float, w_end: float) -> str:

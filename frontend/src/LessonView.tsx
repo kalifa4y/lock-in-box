@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fmtTimestamp } from "./api";
-import { ErrorBanner, Icon, Mascot, PomodoroTimer } from "./components";
+import { ErrorBanner, Icon, Mascot, PomodoroTimer, Spinner, useToast } from "./components";
 
 function youtubeBase(sourceUrl?: string | null): string | null {
   if (!sourceUrl) return null;
@@ -31,6 +31,7 @@ export default function LessonView({
   const [tutorMode, setTutorMode] = useState("");
   const [chat, setChat] = useState<{ role: string; text: string }[]>([]);
   const [chatInput, setChatInput] = useState("");
+  const toast = useToast();
 
   const load = async () => {
     try {
@@ -49,7 +50,7 @@ export default function LessonView({
     return (
       <div className="mx-auto max-w-3xl px-4 py-16 text-center">
         <ErrorBanner message={error} />
-        {!error && <p className="font-display text-xl font-bold text-ink/60">Ouverture de la leçon…</p>}
+        {!error && <p className="flex items-center justify-center gap-3 font-display text-xl font-bold text-ink/60"><Spinner size={26} /> Ouverture…</p>}
         <button className="btn-white mt-6" onClick={onBack}><Icon name="back" /> Retour au cours</button>
       </div>
     );
@@ -73,8 +74,9 @@ export default function LessonView({
   const complete = async () => {
     try {
       setLesson(await api.completeLesson(lesson.id));
+      toast.success("Leçon terminée.");
     } catch (e: any) {
-      setError(e.message);
+      setError(e.message); toast.error(e.message);
     }
   };
 
@@ -87,8 +89,10 @@ export default function LessonView({
     try {
       const result = await api.quizAttempt(lesson.id, score);
       setQuizResult({ ...result, score });
+      if (score === 100) toast.success("Quiz réussi.");
+      else if (result.needs_remediation) toast.info("Reprends ce point avec une mini-leçon plus simple.");
     } catch (e: any) {
-      setError(e.message);
+      setError(e.message); toast.error(e.message);
     }
   };
 
@@ -100,7 +104,7 @@ export default function LessonView({
       setTutorText(res.text);
       setTutorMode(mode);
     } catch (e: any) {
-      setError(e.message);
+      setError(e.message); toast.error(e.message);
     } finally {
       setBusy("");
     }
@@ -111,9 +115,10 @@ export default function LessonView({
     try {
       const labels: Record<string, string> = { simple: "version plus simple", detailed: "version détaillée", example: "autre exemple" };
       const created = await api.remediateText(lesson.id, `${lesson.title} — ${labels[tutorMode] || "adaptation"}`, tutorText);
+      toast.success("Mini-leçon ajoutée.");
       onOpenLesson(created.id);
     } catch (e: any) {
-      setError(e.message);
+      setError(e.message); toast.error(e.message);
     } finally {
       setBusy("");
     }
@@ -124,9 +129,10 @@ export default function LessonView({
     setError("");
     try {
       const created = await api.remediate(lesson.id);
+      toast.success("Mini-leçon prête.");
       onOpenLesson(created.id);
     } catch (e: any) {
-      setError(e.message);
+      setError(e.message); toast.error(e.message);
     } finally {
       setBusy("");
     }
@@ -143,6 +149,7 @@ export default function LessonView({
       setChat((c) => [...c, { role: "tutor", text: res.answer }]);
     } catch (e: any) {
       setChat((c) => [...c, { role: "tutor", text: `Je n’arrive pas à répondre pour le moment : ${e.message}` }]);
+      toast.error("Le tuteur n’a pas répondu.");
     } finally {
       setBusy("");
     }
@@ -333,7 +340,7 @@ export default function LessonView({
             <div className="mt-5 flex flex-wrap gap-2">
               {Object.entries(modeLabels).map(([mode, label]) => (
                 <button key={mode} className="btn-white !min-h-[44px]" disabled={busy !== ""} onClick={() => simplify(mode)}>
-                  {label}
+                  {busy === mode ? <Spinner size={16} /> : null} {label}
                 </button>
               ))}
             </div>
