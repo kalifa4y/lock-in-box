@@ -14,7 +14,7 @@ import {
   type WhisperDownloadState,
   type YoutubePreview,
 } from "./api";
-import { ErrorBanner, friendlyMessage, Icon, Spinner, StatusChip, ToastProvider, useToast } from "./components";
+import { ErrorBanner, friendlyMessage, Icon, SafeMarkdown, Spinner, StatusChip, ToastProvider, useToast } from "./components";
 import LessonView from "./LessonView";
 
 type View =
@@ -623,7 +623,7 @@ function CourseView({ courseId, onBack, onOpenLesson }: { courseId: string; onBa
       {course.outline && (
         <details className="card mt-4 p-5">
           <summary className="cursor-pointer font-display text-xl font-extrabold">Plan du cours</summary>
-          <p className="mt-2 whitespace-pre-line leading-relaxed text-ink/80">{course.outline}</p>
+          <SafeMarkdown text={course.outline} className="mt-3 text-ink/85" />
         </details>
       )}
 

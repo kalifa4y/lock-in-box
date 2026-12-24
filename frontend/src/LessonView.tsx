@@ -225,7 +225,7 @@ export default function LessonView({
             {lesson.objective && (
               <div className="mt-4 rounded-3xl border-2 border-lock/30 bg-lock/10 p-5">
                 <p className="text-xs font-extrabold uppercase tracking-widest text-lock-deep">Objectif de cette leçon</p>
-                <p className="mt-1 text-lg font-semibold leading-relaxed">{lesson.objective}</p>
+                <SafeMarkdown text={lesson.objective} className="mt-1 text-lg font-semibold leading-relaxed" />
               </div>
             )}
           </div>

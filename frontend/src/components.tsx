@@ -26,7 +26,7 @@ export function Icon({ name, size = 20 }: { name: string; size?: number }) {
   );
 }
 
-/** Minimal safe inline Markdown renderer (bold, inline code, bullet lists, paragraphs). */
+/** Minimal safe inline Markdown renderer (bold, inline code, lists, headings, paragraphs). */
 export function SafeMarkdown({ text, className = "" }: { text: string; className?: string }) {
   const renderInline = (line: string, keyPrefix: string): ReactNode[] => {
     const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -59,11 +59,24 @@ export function SafeMarkdown({ text, className = "" }: { text: string; className
     );
     listItems = [];
   };
+  const flushAll = (idx: number) => {
+    flushList(idx);
+  };
 
   lines.forEach((line, i) => {
     const trimmed = line.trim();
     if (!trimmed) {
-      flushList(i);
+      flushAll(i);
+      return;
+    }
+    const heading = trimmed.match(/^#{1,3}\s+(.+)$/);
+    if (heading) {
+      flushAll(i);
+      blocks.push(
+        <p key={`h-${i}`} className="font-display text-lg font-extrabold">
+          {renderInline(heading[1], `h-${i}`)}
+        </p>,
+      );
       return;
     }
     const bullet = trimmed.match(/^[-*•]\s+(.+)$/);
@@ -71,10 +84,21 @@ export function SafeMarkdown({ text, className = "" }: { text: string; className
       listItems.push(bullet[1]);
       return;
     }
-    flushList(i);
+    const numbered = trimmed.match(/^(\d+)[.)]\s+(.+)$/);
+    if (numbered) {
+      flushAll(i);
+      blocks.push(
+        <p key={`n-${i}`}>
+          <span className="font-display font-extrabold text-lock-deep">{numbered[1]}.</span>{" "}
+          {renderInline(numbered[2], `n-${i}`)}
+        </p>,
+      );
+      return;
+    }
+    flushAll(i);
     blocks.push(<p key={`p-${i}`}>{renderInline(trimmed, `p-${i}`)}</p>);
   });
-  flushList(lines.length);
+  flushAll(lines.length);
 
   return <div className={`space-y-3 ${className}`}>{blocks}</div>;
 }
