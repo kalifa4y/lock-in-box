@@ -421,17 +421,18 @@ def lesson_chat(lesson_id: str, body: ChatMessage):
         f"- À {_fmt(f.get('at_sec', 0))} : {f.get('description', '')}" for f in frames[:12]
     )
     system = (
-        "Tu es le tuteur Lock-in Box de cette leçon. Tu réponds en français simple, en t’appuyant UNIQUEMENT "
-        "sur le contexte fourni (leçon, transcription, descriptions d’images). Tu guides par questions et "
-        "indices avant de donner la réponse complète. Si la réponse n’est pas dans le contexte, dis-le "
-        "honnêtement et oriente vers le passage horodaté concerné. Termes techniques : garde l’anglais."
+        "Tu es le tuteur Lock-in Box de cette leçon. Tu réponds directement, en français simple et bref, "
+        "en t’appuyant UNIQUEMENT sur le contexte fourni (leçon, transcription, descriptions d’images). "
+        "Tu guides par questions et indices avant de donner la réponse complète. Si la réponse n’est pas "
+        "dans le contexte, dis-le honnêtement et oriente vers le passage horodaté concerné. "
+        "Termes techniques : garde l’anglais. Ne montre jamais ton raisonnement interne."
     )
     user = f"Contexte :\n{_lesson_context(lesson)}\n\nDescriptions d’images :\n{frame_notes}\n\nQuestion de l’apprenant : {body.message}"
     try:
         answer = providers.chat_role("tutor", [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
-        ], max_tokens=3000, temperature=0.4)
+        ], max_tokens=6000, temperature=0.4)
     except providers.ProviderError as exc:
         raise HTTPException(502, str(exc)) from exc
     return {"answer": answer}
@@ -448,9 +449,9 @@ def lesson_simplify(lesson_id: str, body: Simplify):
     instruction = modes.get(body.mode, modes["simple"])
     try:
         text = providers.chat_role("tutor", [
-            {"role": "system", "content": "Tu es le tuteur Lock-in Box. Tu réponds en français simple, fidèle au contexte fourni."},
+            {"role": "system", "content": "Tu es le tuteur Lock-in Box. Tu réponds directement, en français simple, fidèle au contexte fourni, sans exposer ton raisonnement interne."},
             {"role": "user", "content": f"{instruction}\n\nContexte :\n{_lesson_context(lesson)}"},
-        ], max_tokens=3500, temperature=0.4)
+        ], max_tokens=6000, temperature=0.4)
     except providers.ProviderError as exc:
         raise HTTPException(502, str(exc)) from exc
     return {"text": text, "mode": body.mode}

@@ -143,11 +143,9 @@ def chat(ep: dict, messages: list[dict], max_tokens: int = 2000, temperature: fl
     data = resp.json()
     try:
         message = data["choices"][0]["message"]
+        # Never fall back to reasoning_content: that would leak the model's
+        # internal thinking trace to the learner. Empty content raises below.
         content = message.get("content")
-        if not content:
-            # Reasoning models (local Qwen/Gemma) sometimes spend the whole
-            # budget in reasoning_content and leave content empty.
-            content = message.get("reasoning_content") or ""
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ProviderError("Réponse du fournisseur incompréhensible (aucun contenu).") from exc
     if isinstance(content, list):
