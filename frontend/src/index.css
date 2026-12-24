@@ -1,0 +1,65 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  @apply bg-paper text-ink font-body antialiased;
+}
+
+::selection {
+  background: #ffb020;
+}
+
+.btn-chunky {
+  @apply inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl px-5 py-3 font-display text-base font-extrabold tracking-wide transition-all duration-75 select-none;
+  box-shadow: 0 4px 0 0 rgba(32, 36, 46, 0.22);
+}
+.btn-chunky:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+.btn-chunky:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 0 rgba(32, 36, 46, 0.22);
+}
+.btn-chunky:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-green {
+  @apply btn-chunky bg-lock text-white;
+}
+.btn-white {
+  @apply btn-chunky bg-white text-ink border-2 border-ink/10;
+  box-shadow: 0 4px 0 0 rgba(32, 36, 46, 0.12);
+}
+.btn-sun {
+  @apply btn-chunky bg-sun text-ink;
+}
+.btn-ghost {
+  @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 py-2 font-display font-bold text-ink/70 hover:bg-ink/5 transition-colors;
+}
+
+.field {
+  @apply w-full min-h-[48px] rounded-2xl border-2 border-ink/10 bg-white px-4 py-3 text-base outline-none focus:border-lock transition-colors;
+}
+
+.card {
+  @apply rounded-3xl border-2 border-ink/10 bg-white shadow-card;
+}
+
+@keyframes bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+.mascot-bob {
+  animation: bob 2.6s ease-in-out infinite;
+}
+
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.pop-in {
+  animation: pop-in 0.25s ease-out both;
+}

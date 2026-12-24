@@ -1,0 +1,439 @@
+"""Media pipeline: YouTube captions/audio, adaptive Whisper cross-check,
+ffmpeg frames/clips, and PDF text/image extraction."""
+from __future__ import annotations
+
+import difflib
+import os
+import re
+import subprocess
+import unicodedata
+from pathlib import Path
+
+import httpx
+
+PART_SECONDS = 90 * 60
+FULL_WHISPER_MAX_SECONDS = 2 * 60 * 60
+DIVERGENCE_THRESHOLD = 0.72
+
+
+class MediaError(RuntimeError):
+    pass
+
+
+# ---------------------------------------------------------------- YouTube
+
+def _ydl(opts_extra: dict | None = None):
+    import yt_dlp
+
+    opts = {"quiet": True, "no_warnings": True, "noplaylist": True}
+    if opts_extra:
+        opts.update(opts_extra)
+    return yt_dlp.YoutubeDL(opts)
+
+
+def video_info(url: str) -> dict:
+    try:
+        with _ydl() as ydl:
+            return ydl.extract_info(url, download=False, process=False)
+    except Exception as exc:  # yt-dlp raises many types
+        raise MediaError(f"Impossible de lire cette vidéo YouTube : {exc}") from exc
+
+
+def group_chapters(info: dict) -> list[dict]:
+    """Group YouTube chapters into ~90-minute parts aligned on chapter edges."""
+    duration = float(info.get("duration") or 0)
+    chapters = info.get("chapters") or []
+    if not chapters:
+        parts = []
+        start = 0.0
+        idx = 1
+        while start < duration:
+            end = min(duration, start + PART_SECONDS)
+            parts.append({"idx": idx, "title": f"Partie {idx}", "start": start, "end": end})
+            start, idx = end, idx + 1
+        return parts
+    bounds = []
+    for i, ch in enumerate(chapters):
+        start = float(ch.get("start_time") or 0)
+        end = float(chapters[i + 1].get("start_time")) if i + 1 < len(chapters) else duration
+        bounds.append({"title": ch.get("title") or f"Chapitre {i+1}", "start": start, "end": end})
+    parts = []
+    cur = None
+    for b in bounds:
+        if cur is None:
+            cur = {"idx": len(parts) + 1, "title": b["title"], "start": b["start"], "end": b["end"]}
+            continue
+        if b["end"] - cur["start"] >= PART_SECONDS and b["start"] - cur["start"] >= 1800:
+            parts.append(cur)
+            cur = {"idx": len(parts) + 1, "title": b["title"], "start": b["start"], "end": b["end"]}
+        else:
+            cur["end"] = b["end"]
+    if cur is not None:
+        parts.append(cur)
+    for i, p in enumerate(parts, 1):
+        p["idx"] = i
+        if not p["title"]:
+            p["title"] = f"Partie {i}"
+    return parts
+
+
+def _orig_lang(auto: dict, manual: dict) -> str | None:
+    for key in list(manual.keys()) + list(auto.keys()):
+        if key.endswith("-orig"):
+            return key[:-5]
+    return None
+
+
+def choose_caption_track(info: dict) -> tuple[str, bool] | None:
+    """Return (language, is_automatic). Creator/manual captions win over auto."""
+    manual = info.get("subtitles") or {}
+    auto = info.get("automatic_captions") or {}
+    orig = _orig_lang(auto, manual)
+    prefs = []
+    if orig:
+        prefs += [orig + "-orig", orig]
+    prefs += [info.get("language"), "fr", "en", "es"]
+    for lang in prefs:
+        if lang and lang in manual:
+            return lang, False
+    for lang in prefs:
+        if lang and lang in auto:
+            return lang, True
+    if manual:
+        return sorted(manual.keys())[0], False
+    if auto:
+        return sorted(auto.keys())[0], True
+    return None
+
+
+def download_captions(url: str, info: dict, dest_vtt: Path) -> dict | None:
+    choice = choose_caption_track(info)
+    if not choice:
+        return None
+    lang, is_auto = choice
+    tracks = (info.get("automatic_captions") or {}).get(lang) if is_auto else (info.get("subtitles") or {}).get(lang)
+    fmt = next((f for f in (tracks or []) if f.get("ext") == "vtt"), None)
+    if not fmt or not fmt.get("url"):
+        return {"language": lang, "automatic": is_auto, "path": None}
+    with httpx.Client(timeout=60, follow_redirects=True) as client:
+        resp = client.get(fmt["url"])
+        resp.raise_for_status()
+    dest_vtt.write_text(resp.text, encoding="utf-8")
+    return {"language": lang, "automatic": is_auto, "path": str(dest_vtt)}
+
+
+def download_audio(url: str, dest_dir: Path, log_cb=None) -> Path:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    existing = sorted(dest_dir.glob("audio_src.*"))
+    if existing and existing[0].suffix != ".part":
+        return existing[0]
+
+    def hook(d):
+        if d.get("status") == "downloading" and log_cb:
+            total = d.get("total_bytes_estimate") or d.get("total_bytes") or 0
+            done = d.get("downloaded_bytes") or 0
+            if total:
+                pct = int(done * 100 / total)
+                log_cb(f"Téléchargement audio : {pct}%")
+
+    opts = {
+        "format": "bestaudio/best",
+        "outtmpl": str(dest_dir / "audio_src.%(ext)s"),
+        "quiet": True,
+        "no_warnings": True,
+        "progress_hooks": [hook] if log_cb else [],
+    }
+    try:
+        with _ydl(opts) as ydl:
+            ydl.download([url])
+    except Exception as exc:
+        raise MediaError(f"Téléchargement audio impossible : {exc}") from exc
+    files = [p for p in sorted(dest_dir.glob("audio_src.*")) if not str(p).endswith(".part")]
+    if not files:
+        raise MediaError("Aucun fichier audio téléchargé.")
+    return files[0]
+
+
+def direct_stream_urls(url: str) -> dict:
+    """Best <=720p video-only and best audio URLs, for ffmpeg frame/clip grabs."""
+    info = video_info(url)
+    fmts = info.get("formats") or []
+    videos = [
+        f for f in fmts
+        if f.get("vcodec") not in (None, "none") and f.get("height") and int(f["height"]) <= 720 and f.get("url")
+    ]
+    videos.sort(key=lambda f: (int(f.get("height") or 0), f.get("ext") == "mp4"), reverse=True)
+    audios = [f for f in fmts if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none") and f.get("url")]
+    audios.sort(key=lambda f: f.get("abr") or 0, reverse=True)
+    return {
+        "video": videos[0]["url"] if videos else None,
+        "audio": audios[0]["url"] if audios else None,
+    }
+
+
+# ---------------------------------------------------------------- captions
+
+_TS_RE = re.compile(r"(\d{2}):(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(\d{2}):(\d{2}):(\d{2})\.(\d{3})")
+
+
+def _ts_to_sec(h, m, s, ms) -> float:
+    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+
+
+def parse_vtt(text: str) -> list[dict]:
+    segments: list[dict] = []
+    prev_lines: list[str] = []
+    for block in re.split(r"\n\s*\n", text):
+        match = _TS_RE.search(block)
+        if not match:
+            continue
+        start = _ts_to_sec(*match.groups()[:4])
+        end = _ts_to_sec(*match.groups()[4:])
+        raw_lines = []
+        for line in block.splitlines():
+            if "-->" in line or line.startswith(("WEBVTT", "Kind:", "Language:")):
+                continue
+            clean = re.sub(r"<[^>]+>", "", line).strip()
+            clean = re.sub(r"\s+", " ", clean)
+            if clean:
+                raw_lines.append(clean)
+        lines = [l for l in raw_lines if l not in prev_lines] if prev_lines else raw_lines
+        text_clean = " ".join(lines).strip()
+        prev_lines = raw_lines
+        if text_clean:
+            segments.append({"start": start, "end": end, "text": text_clean})
+    return segments
+
+
+def normalize_text(s: str) -> str:
+    s = unicodedata.normalize("NFKD", (s or "").lower())
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9 ]+", " ", s).strip()
+
+
+def text_similarity(a: str, b: str) -> float:
+    na, nb = normalize_text(a), normalize_text(b)
+    if not na or not nb:
+        return 0.0
+    return difflib.SequenceMatcher(None, na.split(), nb.split()).ratio()
+
+
+# ---------------------------------------------------------------- ffmpeg
+
+def _run(cmd: list[str]) -> None:
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise MediaError(f"ffmpeg a échoué : {(proc.stderr or '')[-500:]}")
+
+
+def slice_audio(src: Path, start: float, end: float, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _run(["ffmpeg", "-y", "-v", "error", "-ss", str(start), "-to", str(end), "-i", str(src),
+          "-vn", "-ac", "1", "-ar", "16000", str(dest)])
+    return dest
+
+
+def ffprobe_duration(path: Path) -> float:
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True,
+    )
+    try:
+        return float((proc.stdout or "0").strip())
+    except ValueError:
+        return 0.0
+
+
+def extract_frame(video_url: str, at_sec: float, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _run(["ffmpeg", "-y", "-v", "error", "-ss", str(at_sec), "-i", video_url,
+          "-frames:v", "1", "-vf", "scale=1280:-1", "-q:v", "3", str(dest)])
+    return dest
+
+
+def extract_clip(video_url: str, audio_url: str | None, start: float, dur: float, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    inputs = ["-ss", str(start), "-i", video_url]
+    maps = ["-map", "0:v:0"]
+    if audio_url:
+        inputs += ["-ss", str(start), "-i", audio_url]
+        maps += ["-map", "1:a:0"]
+    _run(["ffmpeg", "-y", "-v", "error", *inputs, *maps, "-t", str(dur),
+          "-vf", "scale=854:-1", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+          "-c:a", "aac" if audio_url else "none", str(dest)] if audio_url else
+         ["ffmpeg", "-y", "-v", "error", *inputs, *maps, "-t", str(dur),
+          "-vf", "scale=854:-1", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", str(dest)])
+    return dest
+
+
+CUE_WORDS = (
+    "cliquez", "cliquer", "regardez", "ici", "dans le panneau", "notez", "ensuite",
+    "click", "here", "notice", "now look", "in the panel", "step by step",
+)
+
+
+def find_cue_moments(segments: list[dict], start: float, end: float, max_clips: int = 6) -> list[float]:
+    moments: list[float] = []
+    for seg in segments:
+        if start <= seg["start"] <= end:
+            low = seg["text"].lower()
+            if any(w in low for w in CUE_WORDS):
+                if not moments or seg["start"] - moments[-1] > 20:
+                    moments.append(float(seg["start"]))
+        if len(moments) >= max_clips:
+            break
+    return moments
+
+
+# ---------------------------------------------------------------- Whisper
+
+_whisper_model_cache: dict = {}
+
+
+def _whisper_model_name() -> str:
+    return os.environ.get("LOCKINBOX_WHISPER_MODEL", "large-v3-turbo")
+
+
+def transcribe_slice(wav_path: Path, language: str | None = None) -> list[dict]:
+    """Transcribe one wav slice. Returns [{start,end,text}] relative to the slice."""
+    name = _whisper_model_name()
+    try:
+        from faster_whisper import WhisperModel
+
+        key = ("fw", name)
+        if key not in _whisper_model_cache:
+            try:
+                _whisper_model_cache[key] = WhisperModel(name, device="cuda", compute_type="float16")
+            except Exception:
+                _whisper_model_cache[key] = WhisperModel(name, device="cpu", compute_type="int8")
+        model = _whisper_model_cache[key]
+        segs, _info = model.transcribe(str(wav_path), language=language)
+        return [{"start": float(s.start), "end": float(s.end), "text": s.text.strip()} for s in segs if s.text.strip()]
+    except ImportError:
+        import whisper  # openai-whisper, already installed on this machine
+
+        key = ("ow", name)
+        if key not in _whisper_model_cache:
+            _whisper_model_cache[key] = whisper.load_model(name if name != "large-v3-turbo" else "turbo")
+        result = _whisper_model_cache[key].transcribe(str(wav_path), language=language)
+        return [{"start": float(s["start"]), "end": float(s["end"]), "text": s["text"].strip()}
+                for s in result.get("segments", []) if s["text"].strip()]
+
+
+def _bucket_text(segments: list[dict], offset: float, w_start: float, w_end: float) -> str:
+    return " ".join(
+        s["text"] for s in segments
+        if w_start <= s["start"] + offset < w_end
+    ).strip()
+
+
+def adaptive_transcript(
+    audio_path: Path,
+    part_start: float,
+    part_end: float,
+    caption_segments: list[dict],
+    work_dir: Path,
+    log_cb=None,
+) -> tuple[list[dict], dict]:
+    """Cross-check captions with Whisper.
+
+    Short parts (<=2 h): Whisper over the whole part.
+    Long parts: Whisper on 60 s samples every 15 min + caption gaps.
+    Per 30 s window, divergent windows fall back to Whisper text.
+    """
+    def say(msg: str) -> None:
+        if log_cb:
+            log_cb(msg)
+
+    duration = max(0.0, part_end - part_start)
+    ranges: list[tuple[float, float]] = []
+    if duration <= FULL_WHISPER_MAX_SECONDS:
+        ranges.append((part_start, part_end))
+        mode = "full"
+    else:
+        mode = "adaptive"
+        t = part_start
+        while t < part_end:
+            ranges.append((t, min(t + 60, part_end)))
+            t += 900
+        covered_end = part_start
+        for seg in sorted(caption_segments, key=lambda s: s["start"]):
+            if seg["start"] > covered_end + 30 and covered_end < part_end:
+                ranges.append((covered_end, min(seg["start"], covered_end + 300)))
+            covered_end = max(covered_end, seg["end"])
+        ranges.sort()
+    say(f"Whisper ({mode}) sur {len(ranges)} plage(s), modèle {_whisper_model_name()}…")
+    whisper_segs: list[dict] = []
+    for ri, (r_start, r_end) in enumerate(ranges):
+        if r_end - r_start < 3:
+            continue
+        slice_path = work_dir / f"whisper_{ri}.wav"
+        try:
+            slice_audio(audio_path, r_start, r_end, slice_path)
+            got = transcribe_slice(slice_path)
+            for s in got:
+                whisper_segs.append({"start": s["start"] + r_start, "end": s["end"] + r_start, "text": s["text"]})
+            say(f"Whisper : plage {ri+1}/{len(ranges)} transcrite.")
+        except Exception as exc:
+            say(f"Whisper indisponible sur une plage : {exc}")
+            break
+        finally:
+            slice_path.unlink(missing_ok=True)
+    merged: list[dict] = []
+    report = {"mode": mode, "windows_total": 0, "windows_verified": 0, "windows_caption": 0,
+              "windows_whisper": 0, "windows_divergent": 0}
+    t = part_start
+    while t < part_end:
+        w_end = min(t + 30, part_end)
+        cap_text = _bucket_text(caption_segments, 0.0, t, w_end)
+        wh_text = _bucket_text(whisper_segs, 0.0, t, w_end)
+        report["windows_total"] += 1
+        if wh_text:
+            report["windows_verified"] += 1
+            ratio = text_similarity(cap_text, wh_text) if cap_text else 0.0
+            if cap_text and ratio >= DIVERGENCE_THRESHOLD:
+                merged.append({"start": t, "end": w_end, "text": cap_text, "source": "captions"})
+                report["windows_caption"] += 1
+            else:
+                if cap_text:
+                    report["windows_divergent"] += 1
+                merged.append({"start": t, "end": w_end, "text": wh_text, "source": "whisper"})
+                report["windows_whisper"] += 1
+        elif cap_text:
+            merged.append({"start": t, "end": w_end, "text": cap_text, "source": "captions-unverified"})
+            report["windows_caption"] += 1
+        t = w_end
+    return merged, report
+
+
+# ---------------------------------------------------------------- PDF
+
+def extract_pdf(path: Path, assets_dir: Path, max_images: int = 40) -> list[dict]:
+    from pypdf import PdfReader
+
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    reader = PdfReader(str(path))
+    pages: list[dict] = []
+    img_count = 0
+    for i, page in enumerate(reader.pages, 1):
+        text = (page.extract_text() or "").strip()
+        images: list[str] = []
+        if img_count < max_images:
+            try:
+                for img in page.images:
+                    if img_count >= max_images:
+                        break
+                    ext = (img.name.rsplit(".", 1)[-1] if "." in img.name else "jpg").lower()
+                    if ext not in ("jpg", "jpeg", "png", "webp"):
+                        ext = "jpg"
+                    dest = assets_dir / f"page{i}_img{img_count}.{ext}"
+                    try:
+                        dest.write_bytes(img.data)
+                        images.append(str(dest))
+                        img_count += 1
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+        pages.append({"page": i, "text": text, "images": images})
+    return pages
